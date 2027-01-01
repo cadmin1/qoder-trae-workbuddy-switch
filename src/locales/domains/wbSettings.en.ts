@@ -249,22 +249,18 @@ export const en = {
   "wbSettings.update.openDownloadPage": "Open download page",
   "wbSettings.update.errorProxyHint": "If this machine needs a proxy, set it in Global settings → Update proxy and retry; you can also open the download page and install manually.",
   "wbSettings.update.viewFullNotes": "View full release notes",
+  "wbSettings.update.descManual": "This release is published in this repository's Releases as an unsigned executable. Open the release page to download and replace the current build.",
+  "wbSettings.update.downloadManual": "Download from release page",
 
-  // ---- Support card inside the update dialog ----
-  "wbSettings.support.title": "Support Buddy Switch",
-  "wbSettings.support.badge": "Updates are free",
-  "wbSettings.support.desc": "Scan to buy the author a drink. Donating is optional and changes nothing.",
-
-  // ---- Donate dialog ----
-  "wbSettings.donate.trigger": "Buy the author a drink",
-  "wbSettings.donate.title": "Support Buddy Switch",
-  "wbSettings.donate.desc": "Buddy Switch is free and open source. If it helped you, you can buy the author a drink by scanning a code or via Afdian.",
-  "wbSettings.donate.wechat": "WeChat Pay",
-  "wbSettings.donate.alipay": "Alipay",
-  "wbSettings.donate.ifdianLead": "You can also support me via Afdian",
-  "wbSettings.donate.ifdianCta": "Open the Afdian page",
-  "wbSettings.donate.qrAlt": "{name} QR code",
-  "wbSettings.donate.repoHome": "Project home",
-  "wbSettings.donate.starLead": "Finding it useful? A star costs you nothing and keeps the project alive",
-  "wbSettings.donate.starCta": "Star on GitHub",
+  // ---- About this build (community fork) ----
+  "wbSettings.about.trigger": "About",
+  "wbSettings.about.shortDesc": "Fork notes and project home",
+  "wbSettings.about.title": "About Buddy Switch (community fork)",
+  "wbSettings.about.desc": "This build is a community fork by cadmin1 based on NextAgentX's original Buddy Switch. Update checks and releases point to this repository.",
+  "wbSettings.about.forkNote": "Fork changes: fixed session invalidation, Trae requests and risk-control fingerprints, model probing and UI responsiveness. Original copyright and credit belong to NextAgentX; thanks for the open-source work.",
+  "wbSettings.about.repoCta": "This repo (cadmin1)",
+  "wbSettings.about.upstreamCta": "Upstream (NextAgentX)",
+  "wbSettings.about.repoHome": "Project home",
+  "wbSettings.about.starLead": "Finding it useful? A star or an issue on this repository is welcome.",
+  "wbSettings.about.starCta": "Open GitHub repository",
 };

@@ -19,7 +19,8 @@ use crate::modules::config::{
 
 /// 应用当前版本（来自 Cargo.toml package.version）。
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const GITHUB_OWNER: &str = "NextAgentX";
+/// 二次修改版仓库坐标：更新检查与发布页都指向本 fork（cadmin1）。
+pub const GITHUB_OWNER: &str = "cadmin1";
 pub const GITHUB_REPO: &str = "qoder-trae-workbuddy-switch";
 
 /// 自动轮询间隔，与前端 `src/lib/update-preference.ts` 的
@@ -479,6 +480,7 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
             "releaseUrl": release_url,
             "publishedAt": published_at,
             "notes": notes,
+            "manualDownload": false,
             "checkedAt": now_secs(),
         });
         *CACHE.lock().unwrap() = Some(CachedCheck {
@@ -503,6 +505,9 @@ pub async fn update_check(proxy: Option<&str>, force: bool) -> Value {
                 "releaseName": tag.clone(),
                 "releaseUrl": release_url,
                 "notes": notes,
+                // 没有签名 updater 清单（fork 只发布免签名可执行文件）⇒ 前端应引导去发布页下载，
+                // 而不是走 tauri-plugin-updater 的签名安装流程（那一定会失败）。
+                "manualDownload": true,
                 "checkedAt": now_secs(),
             });
             *CACHE.lock().unwrap() = Some(CachedCheck {
@@ -664,8 +669,8 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest.json",
-                "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest-macos-aarch64.json",
+                "https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest/download/latest.json",
+                "https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest/download/latest-macos-aarch64.json",
             ]
         );
     }
@@ -676,9 +681,9 @@ mod tests {
         assert_eq!(
             urls,
             vec![
-                "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest.json",
-                "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest-windows-x86_64.json",
-                "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest-macos-x86_64.json",
+                "https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest/download/latest.json",
+                "https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest/download/latest-windows-x86_64.json",
+                "https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest/download/latest-macos-x86_64.json",
             ]
         );
     }

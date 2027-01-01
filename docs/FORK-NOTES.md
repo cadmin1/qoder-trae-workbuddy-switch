@@ -56,6 +56,13 @@
 
 `scripts/request-diff-proxy/` 提供本地 MITM 代理与逐字段 diff 脚本，可对比官方客户端与网关出站请求。仅用于本机排查，仓库中不包含任何真实凭据或抓包数据。
 
+### 9. 程序内更新源与作者赞赏信息
+
+- **更新源改为本仓库**：后端 `update.rs` 的 `GITHUB_OWNER`、前端 `lib/update.ts`、Tauri updater 端点与 `scripts/gen-update-json.sh` 默认坐标全部指向 `cadmin1/qoder-trae-workbuddy-switch`；设置页展示的项目地址与「检查更新」都查询本仓库 Releases。
+- **无签名包的发布走手动下载**：本仓库只发布免签名可执行文件（无 `latest.json`），更新检查会返回 `manualDownload=true`，升级弹窗把「立即升级」改为「前往发布页下载」，避免走必然失败的签名自动安装。
+- **移除原作者赞赏入口**：删除微信 / 支付宝收款码图片、爱发电主页链接、第三次启动自动弹出的打赏引导，以及升级弹窗里的「支持作者」收款码卡；改为侧栏 / 设置抽屉的「关于本程序」弹层，注明本程序为 `cadmin1` 基于 NextAgentX 原版的二次修改版，并提供本仓库与原版仓库链接（保留署名）。
+- 构建门禁同步改为断言「程序内无赞赏/收款码残留 + 更新源指向 cadmin1 + 无签名包走发布页下载」。
+
 ## 构建与产物
 
 - 通过 GitHub Actions 的 `fork-build` 工作流在 Windows（MSVC）上构建 release 可执行文件。

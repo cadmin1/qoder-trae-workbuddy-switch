@@ -10,7 +10,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { ReleaseNotesView } from "@/components/release-notes-view";
-import { SupportStrip } from "@/components/support-strip";
 import * as api from "@/lib/api";
 import { resolveNotesFor } from "@/lib/bundled-notes";
 import { t as translate, useLocale, useT } from "@/lib/i18n";
@@ -261,7 +260,9 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
   const description = (() => {
     switch (stage) {
       case "available":
-        return t("wbSettings.update.descAvailable");
+        return update?.manualDownload
+          ? t("wbSettings.update.descManual")
+          : t("wbSettings.update.descAvailable");
       case "checking":
         return t("wbSettings.update.descChecking");
       case "downloading":
@@ -323,10 +324,6 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
         </div>
 
         <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto px-4 py-3.5" data-update-body>
-          {/* 说明态也摆支持卡：用户要求「还没点升级时就能看到」。位置与下载中一致 ——
-              都在版本说明上方，说明仍完整可读，只是整体下移。 */}
-          {stage === "available" && <SupportStrip />}
-
           {stage === "checking" && (
             <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -358,9 +355,6 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
                   </div>
                 )}
               </div>
-              {/* 等待是纯死时间：入口放在进度条正下方，不塞进正文末尾（长说明会把它推到
-                  视野之外，等于没有）。收款码仍是点开后的那一处实现。 */}
-              <SupportStrip />
             </>
           )}
 
@@ -369,8 +363,6 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               <div className="rounded-md border border-success-30 bg-success-10 p-3 text-sm text-success">
                 {t("wbSettings.update.readyToRestart", { version: targetVersion })}
               </div>
-              {/* 装好这一刻是「它确实帮到我了」的好感峰值：Star 零成本，打赏入口顺带。 */}
-              <SupportStrip />
             </>
           )}
 
@@ -419,10 +411,17 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {t("wbSettings.update.later")}
               </Button>
-              <Button onClick={() => void startInstall()}>
-                <ArrowUpCircle />
-                {t("wbSettings.update.startNow")}
-              </Button>
+              {update?.manualDownload ? (
+                <Button onClick={() => void openRelease()}>
+                  <ExternalLink />
+                  {t("wbSettings.update.downloadManual")}
+                </Button>
+              ) : (
+                <Button onClick={() => void startInstall()}>
+                  <ArrowUpCircle />
+                  {t("wbSettings.update.startNow")}
+                </Button>
+              )}
             </>
           )}
 

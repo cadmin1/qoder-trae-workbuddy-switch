@@ -2069,6 +2069,8 @@ export interface UpdateInfo {
   releaseName?: string;
   releaseUrl?: string;
   publishedAt?: string;
+  /** true = 发布方未提供签名 updater 清单（fork 只发免签名可执行文件），应引导去发布页手动下载。 */
+  manualDownload?: boolean;
   /** 这一版的说明。`null` = 查不到（发布侧没产出 / 网络失败），前端要**如实说**，不许假装「本版没有更新」。 */
   notes?: ReleaseNotes | null;
   error?: string;

@@ -3,7 +3,7 @@
  *
  * 归属文件：
  * `src/pages/SettingsPage.tsx`、`src/components/update-install-dialog.tsx`、
- * `src/components/donate-dialog.tsx`、`src/components/region-bar.tsx`、
+ * `src/components/about-dialog.tsx`、`src/components/region-bar.tsx`、
  * `src/components/product-marks.tsx`
  *
  * ⚠️ `src/components/settings-primitives.tsx` **不在本域**：它只收 props 的
@@ -256,22 +256,18 @@ export const zh = {
   "wbSettings.update.openDownloadPage": "打开下载页",
   "wbSettings.update.errorProxyHint": "若本机需要代理，可在「全局设置 → 更新代理」里填写后重试；也可以直接打开下载页手动安装。",
   "wbSettings.update.viewFullNotes": "查看完整发布说明",
+  "wbSettings.update.descManual": "该版本由本仓库 Release 提供（免签名可执行文件），请前往发布页下载并替换当前程序。",
+  "wbSettings.update.downloadManual": "前往发布页下载",
 
-  // ---- 升级弹窗里的支持卡（「更新完全免费」必须在前）----
-  "wbSettings.support.title": "支持 Buddy Switch",
-  "wbSettings.support.badge": "更新完全免费",
-  "wbSettings.support.desc": "扫码请作者喝杯饮料；不打赏也完全不影响使用。",
-
-  // ---- 打赏弹框 ----
-  "wbSettings.donate.trigger": "请作者喝杯饮料",
-  "wbSettings.donate.title": "支持 Buddy Switch",
-  "wbSettings.donate.desc": "Buddy Switch 免费开源。如果它帮到了你，可以扫码或走爱发电请作者喝杯饮料。",
-  "wbSettings.donate.wechat": "微信支付",
-  "wbSettings.donate.alipay": "支付宝",
-  "wbSettings.donate.ifdianLead": "也可以通过爱发电支持",
-  "wbSettings.donate.ifdianCta": "打开爱发电主页",
-  "wbSettings.donate.qrAlt": "{name}收款码",
-  "wbSettings.donate.repoHome": "项目主页",
-  "wbSettings.donate.starLead": "觉得好用？顺手给项目点个 Star（零成本，是继续维护最大的动力）",
-  "wbSettings.donate.starCta": "去 GitHub 点 Star",
+  // ---- 关于本程序（二次修改版）----
+  "wbSettings.about.trigger": "关于本程序",
+  "wbSettings.about.shortDesc": "二次修改版说明与项目主页",
+  "wbSettings.about.title": "关于 Buddy Switch（二次修改版）",
+  "wbSettings.about.desc": "本程序由 cadmin1 基于 NextAgentX 的原版 Buddy Switch 二次修改而来，更新检查与发布页均指向本仓库。",
+  "wbSettings.about.forkNote": "二次修改版：修复登录态失效、Trae 请求与风控指纹、模型探测与界面体验等问题；原版版权与署名归原作者 NextAgentX 所有，感谢原版开源。",
+  "wbSettings.about.repoCta": "本仓库（cadmin1）",
+  "wbSettings.about.upstreamCta": "原版仓库（NextAgentX）",
+  "wbSettings.about.repoHome": "项目主页",
+  "wbSettings.about.starLead": "觉得好用？欢迎给本仓库点个 Star，或到仓库反馈问题。",
+  "wbSettings.about.starCta": "前往 GitHub 仓库",
 } as const;

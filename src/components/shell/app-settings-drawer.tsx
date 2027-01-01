@@ -24,7 +24,7 @@ import { useT } from "@/lib/i18n";
  *
  * ## 本仓多出来的三个入口
  *
- * 原型的抽屉里只有应用级设置，没有「客户端设置 / Skill 管理 / 捐赠」—— 那三项是本仓
+ * 原型的抽屉里只有应用级设置，没有「客户端设置 / Skill 管理 / 关于」—— 那三项是本仓
  * 自己的 L0 能力（原型里不存在对应页面）。它们**不能丢**（原先挂在 ⚙ 下拉菜单里），
  * 因此按原型同一套行原语（`.srow`：标签 + 说明 + 右侧控件）另起一个 `.dsec` 区块，
  * 而不是另造一种行样式。与「添加账号」抽屉把工具栏溢出项收进「更多操作」是同一手法。
@@ -68,7 +68,7 @@ export interface AppSettingsDrawerProps {
   onOpenChange: (open: boolean) => void;
   onOpenClientSettings: () => void;
   onOpenSkills: () => void;
-  onOpenDonate: () => void;
+  onOpenAbout: () => void;
 }
 
 export function AppSettingsDrawer({
@@ -76,7 +76,7 @@ export function AppSettingsDrawer({
   onOpenChange,
   onOpenClientSettings,
   onOpenSkills,
-  onOpenDonate,
+  onOpenAbout,
 }: AppSettingsDrawerProps) {
   const t = useT();
 
@@ -105,9 +105,9 @@ export function AppSettingsDrawer({
               onClick={onOpenSkills}
             />
             <EntryRow
-              label={t("wbSettings.donate.trigger")}
-              description={t("wbSettings.donate.desc")}
-              onClick={onOpenDonate}
+              label={t("wbSettings.about.trigger")}
+              description={t("wbSettings.about.shortDesc")}
+              onClick={onOpenAbout}
             />
           </SettingsPlainSection>
         </div>

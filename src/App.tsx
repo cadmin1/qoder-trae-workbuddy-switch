@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ElementType } from "react";
 import { BrowserRouter, HashRouter, Navigate, NavLink, Outlet, Route, Routes, useLocation, useMatch, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowUp, Coffee, GitBranch, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Server, Settings, User } from "lucide-react";
+import { ArrowUp, GitBranch, Info, LayoutDashboard, MessagesSquare, Monitor, PanelLeftClose, PanelLeftOpen, Server, Settings, User } from "lucide-react";
 import { toast } from "sonner";
 
 import { cn } from "@/lib/utils";
@@ -8,9 +8,8 @@ import * as api from "@/lib/api";
 import type { UpdateInfo } from "@/lib/types";
 import { PageFallback } from "@/components/page-fallback";
 import { StatusDot } from "@/components/product-marks";
-import { DonateDialog } from "@/components/donate-dialog";
+import { AboutDialog } from "@/components/about-dialog";
 import { LegalConsentDialog } from "@/components/legal-consent-dialog";
-import { consumeDonatePrompt, DONATE_PROMPT_AT_LAUNCH, noteLaunch } from "@/lib/donate-prompt";
 import { TopBar } from "@/components/shell/top-bar";
 import { UpdateInstallDialog } from "@/components/update-install-dialog";
 import { CommandPalette } from "@/components/command-palette/command-palette";
@@ -471,31 +470,17 @@ function CompanionToggle() {
 }
 
 /**
- * 侧栏底部的打赏入口（**版本号上方**）。
+ * 侧栏底部的「关于本程序」入口（**版本号上方**）。
  *
- * ## 为什么在侧栏底部，而不是只留在顶栏 ⚙ 菜单
- *
- * 打赏是「顺手支持一下」的动作，没人会去翻设置菜单找它；侧栏底部常驻可见，
- * 紧贴版本号放着，语义正好是「这个应用免费开源，可以请作者喝饮料」。
- * 顶栏 ⚙ 菜单里那一项**保留**（与「更新」弹层同款：同一弹层允许两个入口，
- * 各自持有自己的 `open`），因此这里**不**再复制一份收款码 UI。
- *
- * ## 为什么是「图标 + 文字」的整行按钮，不是无文字图标
- *
- * 侧栏底部已经有状态圆点与更新按钮两处图标入口，再加一枚无文字图标，
- * 用户只能靠猜。整行按钮语义自明。
- *
- * ## 弹层仍是**受控**的
- *
- * `DonateDialog` 自己不带触发按钮（与顶栏 ⚙ 菜单共用同一份实现），
- * 入口只负责持有 `open` 状态 —— 收款码只有一处实现。
+ * 二次修改版已移除原作者的赞赏入口（收款码 / 爱发电），这里改为打开
+ * 「关于本程序」弹层：说明二次修改版来源、给出本仓库与原版仓库的链接。
+ * 与顶栏 ⚙ 菜单共用同一个受控弹层，这里不复制 UI，只持有 `open` 状态。
  */
-function SidebarDonate({ collapsed }: { collapsed: boolean }) {
+function SidebarAbout({ collapsed }: { collapsed: boolean }) {
   const t = useT();
   const [open, setOpen] = useState(false);
 
-  /* ★ 折叠态收成 34px 图标钮（与导航项同尺寸）—— tooltip 顶上文字缺失。
-     ⚠️ 不要改成无文字图标：侧栏底部已有两枚图标入口，再加一枚只能靠猜。 */
+  /* ★ 折叠态收成 34px 图标钮（与导航项同尺寸）—— tooltip 顶上文字缺失。 */
   const button = (
     <Button
       type="button"
@@ -507,10 +492,10 @@ function SidebarDonate({ collapsed }: { collapsed: boolean }) {
         collapsed ? "w-[34px] justify-center px-0" : "w-full justify-start gap-2.5 px-2.5",
       )}
       onClick={() => setOpen(true)}
-      title={t("wbSettings.donate.trigger")}
+      title={t("wbSettings.about.trigger")}
     >
-      <Coffee className="size-3.5" aria-hidden="true" />
-      {collapsed ? null : t("wbSettings.donate.trigger")}
+      <Info className="size-3.5" aria-hidden="true" />
+      {collapsed ? null : t("wbSettings.about.trigger")}
     </Button>
   );
 
@@ -519,12 +504,12 @@ function SidebarDonate({ collapsed }: { collapsed: boolean }) {
       {collapsed ? (
         <Tooltip>
           <TooltipTrigger asChild>{button}</TooltipTrigger>
-          <TooltipContent side="right">{t("wbSettings.donate.trigger")}</TooltipContent>
+          <TooltipContent side="right">{t("wbSettings.about.trigger")}</TooltipContent>
         </Tooltip>
       ) : (
         button
       )}
-      <DonateDialog open={open} onOpenChange={setOpen} />
+      <AboutDialog open={open} onOpenChange={setOpen} />
     </>
   );
 }
@@ -537,7 +522,7 @@ function SidebarDonate({ collapsed }: { collapsed: boolean }) {
  * 误以为它是 WorkBuddy 客户端的版本号。状态圆点跟随当前选中的产品。
  *
  * **只负责内容**：底部区块的边框、上间距与纵向间隔归 `Layout` 里那个
- * `<section>` —— 同一块里还要放打赏入口（`SidebarDonate`），而它在 webui 下
+ * `<section>` —— 同一块里还要放「关于本程序」入口（`SidebarAbout`），而它在 webui 下
  * **仍然显示**（版本行则不显示），把容器留在 `Layout` 才能只写一处。
  * webui 下整行不渲染（没有桌面运行态可展示）。
  */
@@ -1056,13 +1041,13 @@ function Layout() {
             ))}
           </nav>
 
-          {/* 侧栏底部区块：**打赏入口在版本号上方**。
-              打赏在 webui 下**也显示**（版本行不显示），因此容器放在这里、
+          {/* 侧栏底部区块：**关于入口在版本号上方**。
+              关于入口在 webui 下**也显示**（版本行不显示），因此容器放在这里、
               由两个子项共用边框与上间距，而不是塞进 `AppFooter`。
-              ★ 折叠态：打赏收成图标钮，版本行整行隐藏（低频信息），
+              ★ 折叠态：关于入口收成图标钮，版本行整行隐藏（低频信息），
               但**运行状态点保留** —— 「客户端在不在跑」是随时要瞟一眼的。 */}
           <section className={cn("mt-auto flex flex-col gap-2.5 border-t border-sidebar-border pt-3", sidebarCollapsed && "items-center gap-2")}>
-            <SidebarDonate collapsed={sidebarCollapsed} />
+            <SidebarAbout collapsed={sidebarCollapsed} />
             {api.isWebui() && !demoModeEnabled ? null : (
               sidebarCollapsed ? (
                 <Tooltip>
@@ -1135,25 +1120,6 @@ function Layout() {
 
 export default function App() {
   const Router = pagesDemoHostingEnabled ? HashRouter : BrowserRouter;
-  /** 第三次启动时自动弹一次的打赏引导（关闭后不再自动出现）。 */
-  const [donatePromptOpen, setDonatePromptOpen] = useState(false);
-
-  useEffect(() => {
-    /* 自动引导只在**桌面包**里数启动次数：
-       - webui 每次刷新都会算一次「启动」 ⇒ 会把引导变成骚扰；
-       - demo / 截图模式更不能自动弹，否则 README 截图会全部变成同一张打赏弹窗。 */
-    if (demoModeEnabled || !api.isDesktop()) return;
-    if (noteLaunch() < DONATE_PROMPT_AT_LAUNCH) return;
-    void api
-      .getAppPrefs()
-      .then((prefs) => {
-        // 风险确认还没通过 ⇒ 本次不弹，也**不消耗**「已提示」：下次启动还有机会。
-        if (!(prefs.legal_consent_at > 0)) return;
-        if (consumeDonatePrompt()) setDonatePromptOpen(true);
-      })
-      // 读不到偏好就安静跳过 —— 不在错误状态下再叠一张弹窗。
-      .catch(() => {});
-  }, []);
 
   return (
     <TooltipProvider delayDuration={250}>
@@ -1190,9 +1156,6 @@ export default function App() {
       {/* 首启风险确认：全屏模态，只在桌面包且 `legal_consent_at == 0` 时出现。
           放在 Router 之外 —— 它不依赖路由，也不该因导航而重挂载。 */}
       <LegalConsentDialog />
-      {/* 第三次启动自动弹一次打赏引导（含 Star 入口）；每台设备只自动弹一次，
-          节奏与去重见 `lib/donate-prompt.ts`。 */}
-      <DonateDialog open={donatePromptOpen} onOpenChange={setDonatePromptOpen} />
     </TooltipProvider>
   );
 }
