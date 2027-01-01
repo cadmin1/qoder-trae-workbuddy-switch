@@ -10,7 +10,7 @@
 //!
 //! 版本号必须通过 [`valid_app_version`] 校验后才可拼进 header（防 header 注入）。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::modules::config::store_dir;
 use crate::modules::region::{region_spec, Region};
@@ -169,8 +169,179 @@ fn mac_app_roots() -> Vec<std::path::PathBuf> {
     ]
 }
 
-/// 已安装 App 的版本（仅 macOS；Windows/Linux 未验证 bundle 元数据位置，返回 None）。
+/// CN 客户端回落版本：本机未安装客户端 / 版本元数据不可读时使用。
+///
+/// 2026-12-31 实测本机 WorkBuddy 5.14.2（`resources/install-manifest.json`
+/// `appVersion`）与随包 CLI 2.191.1（`resources/app.asar.unpacked/cli/package.json`）。
+/// 旧版把 5.13.2 / 2.185.0 写死，导致 5.14.2 客户端登录态发出的请求仍自称旧版，
+/// 与官方客户端身份不一致，容易触发上游风控吊销会话。
+pub const CN_FALLBACK_CLIENT_VERSION: &str = "5.14.2";
+/// CN 随包 CLI 回落版本（与 [`CN_FALLBACK_CLIENT_VERSION`] 同批实测）。
+pub const CN_FALLBACK_CLI_VERSION: &str = "2.191.1";
+
+/// 测试 / 排障用：显式指定 WorkBuddy 安装根目录（覆盖真实安装探测）。
+pub const ENV_INSTALL_DIR: &str = "BUDDY_SWITCH_WORKBUDDY_INSTALL_DIR";
+
+/// 从安装根（或 `versions/<ver>` 目录）读应用版本。
+///
+/// `resources/install-manifest.json` 的 `appVersion` 才是客户端版本；同文件的
+/// `version` 是清单 schema 版本（固定 `"2"`），不能拿来当 App 版本。
+fn read_install_manifest_version(dir: &Path) -> Option<String> {
+    let candidates: [&[&str]; 2] = [
+        &["resources", "install-manifest.json"],
+        &["install-manifest.json"],
+    ];
+    for rel in candidates {
+        let path = rel.iter().fold(dir.to_path_buf(), |acc, part| acc.join(part));
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        for key in ["appVersion", "versionName", "productVersion"] {
+            if let Some(version) = value.get(key).and_then(|v| v.as_str()) {
+                if valid_app_version(version.trim()) {
+                    return Some(version.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 从安装根扫描 `versions/<ver>`，返回版本最高的 `(版本, 版本目录)`。
+fn scan_versions_dir(install_root: &Path) -> Option<(String, PathBuf)> {
+    let versions_dir = install_root.join("versions");
+    let mut best: Option<((u64, u64, u64), String, PathBuf)> = None;
+    let entries = std::fs::read_dir(&versions_dir).ok()?;
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        // `.5.14.2.stub` 之类的隐藏桩目录不是运行版本。
+        if name.starts_with('.') || name.to_ascii_lowercase().contains("stub") {
+            continue;
+        }
+        let version = read_install_manifest_version(&dir).or_else(|| {
+            let trimmed = name.trim();
+            valid_app_version(trimmed).then(|| trimmed.to_string())
+        });
+        let Some(version) = version else {
+            continue;
+        };
+        let Some(tuple) = parse_version_tuple(&version) else {
+            continue;
+        };
+        let replace = best
+            .as_ref()
+            .map(|(current, _, _)| tuple > *current)
+            .unwrap_or(true);
+        if replace {
+            best = Some((tuple, version, dir));
+        }
+    }
+    best.map(|(_, version, dir)| (version, dir))
+}
+
+fn parse_version_tuple(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.trim().split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Windows：探测已安装 WorkBuddy 的版本与安装根目录。
+///
+/// 顺序：explicit env → 已探测 exe 所在目录（`versions/<ver>` 优先）→
+/// `%LOCALAPPDATA%\Programs\WorkBuddy(AI)\versions\*`。
+#[cfg(target_os = "windows")]
+fn installed_app_version_windows(region: Region) -> Option<(String, String)> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var(ENV_INSTALL_DIR) {
+        let dir = dir.trim();
+        if !dir.is_empty() {
+            roots.push(PathBuf::from(dir));
+        }
+    }
+    // 已探测到的客户端可执行文件：`versions\<ver>\WorkBuddy-app.exe` 或根目录启动器。
+    let exe = crate::modules::auth_file::workbuddy_app_path_for(region);
+    if let Some(parent) = exe.parent() {
+        if parent.join("resources").is_dir() {
+            roots.push(parent.to_path_buf());
+        }
+        if let Some(root) = parent.parent() {
+            if parent.file_name().is_some_and(|name| {
+                name.to_string_lossy()
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit())
+            }) {
+                roots.push(root.to_path_buf());
+            }
+        }
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        let folder = match region {
+            Region::Cn => "WorkBuddy",
+            Region::Global => "WorkBuddyAI",
+        };
+        roots.push(PathBuf::from(local).join("Programs").join(folder));
+    }
+    let mut best: Option<((u64, u64, u64), String, PathBuf)> = None;
+    for root in roots {
+        let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+        // 根本身若是版本目录（含 resources/install-manifest.json）或显式指定的版本目录。
+        if let Some(version) = read_install_manifest_version(&root) {
+            candidates.push((version, root.clone()));
+        } else if root.join("resources").is_dir() {
+            // 根是运行目录但清单缺失：尝试从目录名取版本（versions/<ver>）。
+            if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
+                if valid_app_version(name) {
+                    candidates.push((name.to_string(), root.clone()));
+                }
+            }
+        }
+        if let Some(found) = scan_versions_dir(&root) {
+            candidates.push(found);
+        }
+        for (version, dir) in candidates {
+            let Some(tuple) = parse_version_tuple(&version) else {
+                continue;
+            };
+            let replace = best
+                .as_ref()
+                .map(|(current, _, _)| tuple > *current)
+                .unwrap_or(true);
+            if replace {
+                best = Some((tuple, version, dir));
+            }
+        }
+    }
+    best.map(|(_, version, dir)| (version, dir.to_string_lossy().into_owned()))
+}
+
+/// 已安装 App 的版本。
+///
+/// macOS 读 `.app/Contents/Info.plist`；Windows 读安装目录
+/// `resources/install-manifest.json` 的 `appVersion` 或 `versions/<ver>` 目录名。
+/// 其余平台返回 None。
 pub fn installed_app_version(region: Region) -> Option<(String, String)> {
+    if let Ok(dir) = std::env::var(ENV_INSTALL_DIR) {
+        let dir = dir.trim();
+        if !dir.is_empty() && valid_app_version(dir) {
+            // 允许直接把版本号写进环境变量（排障 / 测试）。
+            return Some((dir.to_string(), String::new()));
+        }
+    }
+    #[cfg(test)]
+    if crate::modules::config::home_override_dir().is_some() {
+        // 隔离 home 的用例不读取宿主机真实安装，避免结果随开发机变化。
+        return None;
+    }
     #[cfg(target_os = "macos")]
     {
         let bundle_name = match region {
@@ -186,37 +357,57 @@ pub fn installed_app_version(region: Region) -> Option<(String, String)> {
         }
         None
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        installed_app_version_windows(region)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = region;
         None
     }
 }
 
-/// 读取 bundle 内 `cli/package.json` 的真实 CLI 版本。
+/// 读取安装根内 `cli/package.json` 的真实 CLI 版本。
+///
+/// 兼容 macOS `.app` bundle 与 Windows 版本目录两种布局。
 pub fn read_cli_version(bundle: &str) -> Option<String> {
-    let path = Path::new(bundle)
-        .join("Contents")
-        .join("Resources")
-        .join("app.asar.unpacked")
-        .join("cli")
-        .join("package.json");
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let declared = value.get("version").and_then(|v| v.as_str());
-    if let Some(declared) = declared {
-        if valid_cli_version(declared) && declared != "0.0.0" {
-            return Some(declared.to_string());
+    let base = Path::new(bundle);
+    let candidates = [
+        base.join("Contents")
+            .join("Resources")
+            .join("app.asar.unpacked")
+            .join("cli")
+            .join("package.json"),
+        base.join("resources")
+            .join("app.asar.unpacked")
+            .join("cli")
+            .join("package.json"),
+        base.join("app.asar.unpacked").join("cli").join("package.json"),
+    ];
+    for path in candidates {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        let declared = value.get("version").and_then(|v| v.as_str());
+        if let Some(declared) = declared {
+            if valid_cli_version(declared) && declared != "0.0.0" {
+                return Some(declared.to_string());
+            }
+        }
+        let custom = value
+            .get("publishConfig")
+            .and_then(|p| p.get("customPackage"))
+            .and_then(|c| c.get("version"))
+            .and_then(|v| v.as_str());
+        if let Some(version) = custom.filter(|v| valid_cli_version(v)) {
+            return Some(version.to_string());
         }
     }
-    let custom = value
-        .get("publishConfig")
-        .and_then(|p| p.get("customPackage"))
-        .and_then(|c| c.get("version"))
-        .and_then(|v| v.as_str());
-    custom
-        .filter(|v| valid_cli_version(v))
-        .map(|v| v.to_string())
+    None
 }
 
 fn load_saved_version(region: Region) -> Option<String> {
@@ -276,26 +467,31 @@ pub fn fallback_chat_identity(region: Region) -> ChatIdentity {
     }
 }
 
-/// 解析 chat 身份：已安装 App → 该 region 保存值 → 内置兜底。永不失败。
+/// 解析 chat 身份：已安装 App（版本 + 随包 CLI）→ 该 region 保存值 → 内置兜底。
+///
+/// 永不失败。CN 不再写死 5.13.2 / 2.185.0：两版统一走安装探测，只有探测不到时才
+/// 回落 [`CN_FALLBACK_CLIENT_VERSION`] / [`CN_FALLBACK_CLI_VERSION`]。
 pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
-    if region == Region::Cn {
-        // CN chat UA 固定为客户端使用的三段式版本。
-        return ChatIdentity {
-            client_version: "5.13.2".to_string(),
-            cli_version: Some("2.185.0".to_string()),
-        };
-    }
     let info = resolve_app_version(region);
-    let client_version = if valid_app_version(&info.version) {
-        info.version.clone()
-    } else {
-        region_spec(region).fallback_app_version.to_string()
+    let fallback_version = match region {
+        Region::Cn => CN_FALLBACK_CLIENT_VERSION,
+        Region::Global => region_spec(region).fallback_app_version,
     };
-    let cli_version = info
+    let client_version =
+        if info.source != AppVersionSource::Fallback && valid_app_version(&info.version) {
+            info.version.clone()
+        } else {
+            fallback_version.to_string()
+        };
+    let cli_from_install = info
         .bundle
         .as_deref()
         .and_then(read_cli_version)
         .filter(|v| valid_cli_version(v));
+    let cli_version = cli_from_install.or_else(|| match region {
+        Region::Cn => Some(CN_FALLBACK_CLI_VERSION.to_string()),
+        Region::Global => None,
+    });
     ChatIdentity {
         client_version,
         cli_version,
@@ -370,21 +566,54 @@ mod tests {
         assert!(valid_app_version(&info.version), "{info:?}");
     }
 
-    /// issue #345：CN chat 身份钉死为客户端样本值，不随本机安装的 App 版本漂移。
+    /// CN chat 身份跟随本机安装版本（读不到时回落 5.14.2 / 2.191.1），不再写死旧版。
     #[test]
-    fn cn_chat_identity_is_pinned_to_client_versions() {
+    fn cn_chat_identity_tracks_installed_client_versions() {
         let identity = resolve_chat_identity(Region::Cn);
-        assert_eq!(identity.client_version, "5.13.2");
-        assert_eq!(identity.cli_version.as_deref(), Some("2.185.0"));
-        assert_eq!(
-            chat_user_agent(
-                Region::Cn,
-                &identity.client_version,
-                identity.cli_version.as_deref()
-            )
-            .unwrap(),
-            "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+        assert!(
+            parse_version_tuple(&identity.client_version)
+                .is_some_and(|v| v >= parse_version_tuple(CN_FALLBACK_CLIENT_VERSION).unwrap()),
+            "CN 客户端版本不得低于回落版本: {identity:?}"
         );
+        let cli = identity
+            .cli_version
+            .as_deref()
+            .expect("CN 必须带随包 CLI 版本");
+        assert!(valid_cli_version(cli), "CLI 版本必须合法: {cli}");
+        let ua = chat_user_agent(Region::Cn, &identity.client_version, Some(cli)).unwrap();
+        assert!(ua.starts_with(&format!("WorkBuddy/{}", identity.client_version)));
+        assert!(ua.contains(&format!("CLI/{cli}")));
+    }
+
+    #[test]
+    fn parse_install_manifest_uses_app_version_not_schema_version() {
+        let root = std::env::temp_dir().join(format!(
+            "buddy-switch-install-manifest-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let resources = root.join("resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(
+            resources.join("install-manifest.json"),
+            r#"{"version":"2","appVersion":"5.14.2","generatedAt":"2026-12-28T10:48:50.459Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_install_manifest_version(&root).as_deref(),
+            Some("5.14.2")
+        );
+        let cli_dir = resources.join("app.asar.unpacked").join("cli");
+        std::fs::create_dir_all(&cli_dir).unwrap();
+        std::fs::write(
+            cli_dir.join("package.json"),
+            r#"{"name":"@genie/agent-cli","version":"2.191.1"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            read_cli_version(&root.to_string_lossy()).as_deref(),
+            Some("2.191.1")
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

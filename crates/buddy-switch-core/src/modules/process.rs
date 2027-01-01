@@ -2841,6 +2841,17 @@ mod tests {
             if entry.image.is_empty() {
                 continue;
             }
+            // 同映像名存在其它有活动线程的实例时，按映像名判活**本应**返回 true
+            // （fail-closed：按名查询无法区分 pid，宁可误报在运行也不能漏报）。
+            // 此时本用例「按名查询应为 false」的前提不成立，跳过该条目。
+            // （真机回归：2027-01-01 本机同时存在 0 线程残留 pid 16176 与
+            //   1 线程活跃 pid 24668 的同名 HookDemo_x64.exe。）
+            let has_live_sibling = entries
+                .iter()
+                .any(|other| other.image == entry.image && other.threads > 0);
+            if has_live_sibling {
+                continue;
+            }
             let live = windows_has_live_image(&[entry.image.as_str()]).expect("快照可用");
             assert!(!live, "0 线程残留 {} 不应被判为在运行", entry.image);
         }

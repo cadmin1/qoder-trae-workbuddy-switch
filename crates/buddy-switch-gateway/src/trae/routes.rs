@@ -20,7 +20,8 @@
 //!
 //! 流内失败也写回冷却，是为了让**下一轮**请求自动避开这个账号——否则每次都要先撞墙。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
@@ -54,6 +55,58 @@ const PLAN_MODEL_COOLDOWN_SECS: i64 = 6 * 3600;
 /// 改走 agent v3 成功的账号，1 小时内**直接走 v3**（与 magpie 的 task 优先窗口一致），
 /// 不再每个请求都先撞一次 403。
 const AGENT_V3_PREFERRED_TTL_MS: i64 = 60 * 60 * 1000;
+
+/// `access_rejected [U002]` 会话隔离期（issue #387）。
+///
+/// 现场：同一个客户端会话（同一 `conversation_id`）被上游拒绝后，即使换成
+/// 完全正常的账号、2 秒前刚 200 的账号也会继续 403；换会话即恢复，约 2m45s 自愈。
+/// 隔离期内该会话 ID 不再发上游，直接换一套全新随机 ID（等价于「新开会话」）。
+const ACCESS_REJECTED_QUARANTINE_MS: i64 = 10 * 60 * 1000;
+
+/// 被上游判 `access_rejected [U002]` 的会话：`"{variant}:{conversation_id}" → 截止毫秒`。
+fn access_rejected_conversations() -> &'static Mutex<HashMap<String, i64>> {
+    static MAP: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn quarantine_key(variant: TraeVariant, conversation_id: &str) -> String {
+    format!("{}:{conversation_id}", variant.as_str())
+}
+
+pub(crate) fn conversation_is_quarantined(
+    variant: TraeVariant,
+    conversation_id: &str,
+    now_ms: i64,
+) -> bool {
+    let Ok(mut map) = access_rejected_conversations().lock() else {
+        return false;
+    };
+    let key = quarantine_key(variant, conversation_id);
+    match map.get(&key).copied() {
+        Some(until) if until > now_ms => true,
+        Some(_) => {
+            map.remove(&key);
+            false
+        }
+        None => false,
+    }
+}
+
+fn quarantine_conversation(variant: TraeVariant, conversation_id: &str, now_ms: i64) {
+    let Ok(mut map) = access_rejected_conversations().lock() else {
+        return;
+    };
+    // 顺手清理过期项，避免长时间运行后表无界增长。
+    map.retain(|_, until| *until > now_ms);
+    map.insert(
+        quarantine_key(variant, conversation_id),
+        now_ms.saturating_add(ACCESS_REJECTED_QUARANTINE_MS),
+    );
+}
+
+fn is_access_rejected_response(status: u16, detail: &str) -> bool {
+    status == 403 && (detail.contains("access_rejected") || detail.contains("\"code\":4011"))
+}
 use super::{
     ide_version, ide_version_code, now_secs, SessionUsageBaseline, TraeGatewayState, TRAE_APP_ID,
     TRAE_LLM_CHAT_PATH,
@@ -1904,69 +1957,138 @@ pub(crate) async fn chat_once_for_account_with_function(
     } else {
         None
     };
-    let converted = payload::prepare_llm_chat_body_for_function(
-        body,
-        variant,
-        default_model,
-        &account.uid,
-        &account.device_id,
-        &account.machine_id,
-        payload::PrepareOptions {
-            max_mode: max_mode_now,
-            budget_inject: budget_enabled,
-            max_mode_wire: max_mode_wire_now,
-        },
-        budget.as_ref(),
-        Some(&resolved_fn),
-    );
+    let prepare = |force_fresh_ids: bool| -> Vec<u8> {
+        let mut bytes = payload::prepare_llm_chat_body_for_function(
+            body,
+            variant,
+            default_model,
+            &account.uid,
+            &account.device_id,
+            &account.machine_id,
+            payload::PrepareOptions {
+                max_mode: max_mode_now,
+                budget_inject: budget_enabled,
+                max_mode_wire: max_mode_wire_now,
+            },
+            budget.as_ref(),
+            Some(&resolved_fn),
+        );
+        if force_fresh_ids {
+            if let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) {
+                if value.is_object() {
+                    payload::randomize_session_ids(&mut value);
+                    if let Ok(serialized) = serde_json::to_vec(&value) {
+                        bytes = serialized;
+                    }
+                }
+            }
+        }
+        bytes
+    };
+
+    let now_ms = buddy_switch_core::modules::config::now_ms();
+    let mut converted = prepare(false);
+    let mut conversation_id = payload::conversation_id_from_body(&converted);
+    if variant.region() == TraeRegion::Cn {
+        if let Some(id) = conversation_id.as_deref() {
+            if conversation_is_quarantined(variant, id, now_ms) {
+                converted = prepare(true);
+                conversation_id = payload::conversation_id_from_body(&converted);
+            }
+        }
+    }
     // 抓取（诊断旁路）：此时改写已完成、尚未发出 —— 请求对就在这一刻落盘。
     if let Some(capture) = capture {
         capture.request_pair(body, &converted);
     }
-    // ★ issue #347 第二轮：Trae CN 自 2026-12-21 起对 `llm_utils_chat` 做端点级拒绝
-    //   （`403 {"code":4011,"message":"access_rejected [U002]"}`），同账号官方客户端走的
-    //   `create_agent_task`（agent v3）仍可用。这里接回退：
-    //   1. 该账号 v3 优先窗口内 ⇒ 直接试 v3，不通再照常走 `llm_utils_chat`；
-    //   2. `llm_utils_chat` 回 403 且带 access_rejected 标记 ⇒ 试 v3 一次；
-    //      成功则记 1 小时「v3 优先」并回成功响应，失败/不适用（带图等）回原错误。
-    let v3_ready = if variant.region() == TraeRegion::Cn {
-        match (
-            serde_json::from_slice::<Value>(body)
-                .ok()
-                .filter(Value::is_object),
-            serde_json::from_slice::<Value>(&converted)
-                .ok()
-                .filter(Value::is_object),
-        ) {
-            (Some(raw), Some(prepared)) => Some((raw, prepared)),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let Some((raw, prepared)) = v3_ready else {
-        return send_llm_chat(state, account, &converted, variant, capture).await;
-    };
 
+    let mut fresh_retry_done = false;
+    loop {
+        let v3_ready = if variant.region() == TraeRegion::Cn {
+            match (
+                serde_json::from_slice::<Value>(body)
+                    .ok()
+                    .filter(Value::is_object),
+                serde_json::from_slice::<Value>(&converted)
+                    .ok()
+                    .filter(Value::is_object),
+            ) {
+                (Some(raw), Some(prepared)) => Some((raw, prepared)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let result = match v3_ready {
+            Some((raw, prepared)) => {
+                send_cn_with_v3_fallback(
+                    state, account, &raw, &prepared, &converted, variant, capture,
+                )
+                .await
+            }
+            None => send_llm_chat(state, account, &converted, variant, capture).await,
+        };
+        match result {
+            Ok(response) => return Ok(response),
+            Err((status, detail)) => {
+                if is_access_rejected_response(status, &detail) {
+                    if let Some(id) = conversation_id.as_deref() {
+                        quarantine_conversation(variant, id, now_ms);
+                    }
+                    // ★ issue #387：U002 绑定的是会话（conversation_id），不是账号/工具数。
+                    // 换一套全新会话 ID 重试一次（等价官方客户端「新开会话」），
+                    // 避免同一会话在多个账号上 403 连发；重试仍失败才把错误交回调用方。
+                    if variant.region() == TraeRegion::Cn && !fresh_retry_done {
+                        let next = prepare(true);
+                        let next_id = payload::conversation_id_from_body(&next);
+                        if next_id != conversation_id {
+                            converted = next;
+                            conversation_id = next_id;
+                            fresh_retry_done = true;
+                            continue;
+                        }
+                    }
+                }
+                return Err((status, detail));
+            }
+        }
+    }
+}
+
+/// Trae CN：先走 `llm_utils_chat`，端点级 `403 4011 access_rejected` 时回退 agent v3。
+///
+/// ★ issue #347 第二轮：Trae CN 自 2026-12-21 起对部分账号的 `llm_utils_chat` 做端点级
+/// 拒绝（`403 {"code":4011,"message":"access_rejected [U002]"}`），同账号官方客户端走的
+/// `create_agent_task`（agent v3）仍可用。这里接回退：
+///   1. 该账号 v3 优先窗口内 ⇒ 直接试 v3，不通再照常走 `llm_utils_chat`；
+///   2. `llm_utils_chat` 回 403 且带 access_rejected 标记 ⇒ 试 v3 一次；
+///      成功则记 1 小时「v3 优先」并回成功响应，失败/不适用（带图等）回原错误。
+async fn send_cn_with_v3_fallback(
+    state: &TraeGatewayState,
+    account: &PickedTraeAccount,
+    raw: &Value,
+    prepared: &Value,
+    converted: &[u8],
+    variant: TraeVariant,
+    capture: Option<&Capture>,
+) -> Result<reqwest::Response, (u16, String)> {
     let mut v3_tried = false;
     if state.agent_v3_preferred(&account.uid).await {
         v3_tried = true;
         if let Some(Ok(response)) =
-            send_agent_v3(state, account, &raw, &prepared, variant, capture).await
+            send_agent_v3(state, account, raw, prepared, variant, capture).await
         {
             return Ok(response);
         }
         // v3 这次没通：清掉偏好，下面照常先试 `llm_utils_chat`。
         state.forget_agent_v3_preferred(&account.uid).await;
     }
-    match send_llm_chat(state, account, &converted, variant, capture).await {
+    match send_llm_chat(state, account, converted, variant, capture).await {
         Ok(response) => Ok(response),
         Err((status, detail))
-            if !v3_tried
-                && status == 403
-                && (detail.contains("access_rejected") || detail.contains("\"code\":4011")) =>
+            if !v3_tried && is_access_rejected_response(status, &detail) =>
         {
-            match send_agent_v3(state, account, &raw, &prepared, variant, capture).await {
+            match send_agent_v3(state, account, raw, prepared, variant, capture).await {
                 Some(Ok(response)) => {
                     state
                         .remember_agent_v3_preferred(&account.uid, AGENT_V3_PREFERRED_TTL_MS)

@@ -1337,12 +1337,21 @@ pub fn build_auth_headers(account: &Value) -> HashMap<String, String> {
 pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, String> {
     let mut headers = HashMap::new();
     if region == Region::Cn {
-        // CN chat 出站头采用客户端集合：去掉 web 侧归属头与企业/部门缺省头，
-        // 补充客户端的运行时与 IDE 标识，X-Domain 固定为 www.workbuddy.cn。
-        headers.insert(
-            "Accept".to_string(),
-            "application/json, text/event-stream".to_string(),
-        );
+        // CN chat 出站头对齐本机 WorkBuddy 5.14.2 桌面客户端（`server.js`
+        // `buildVlmGatewayHeaders` + `applyGatewayHeaders` + 全局 `X-Client-*` 拦截器）：
+        // - 版本 / 随包 CLI 走 `identity::resolve_chat_identity`（不再写死 5.13.2 / 2.185.0）；
+        // - 去掉桌面客户端不发的 `X-Agent-Core` / `X-Agent-Runtime` / `X-Agent-Type`
+        //   （那是 agent-cli 身份，与桌面登录态拼在一起会被上游判成非官方客户端）；
+        // - 补齐 `X-Requested-With` / `X-CodeBuddy-Request` / `X-Private-Data` 与
+        //   `X-Client-Version` / `X-Client-Platform` / `X-Client-Product`。
+        let identity = crate::modules::identity::resolve_chat_identity(Region::Cn);
+        let platform = match std::env::consts::OS {
+            "macos" => "macos",
+            "windows" => "windows",
+            "linux" => "linux",
+            other => other,
+        };
+        headers.insert("Accept".to_string(), "application/json".to_string());
         headers.insert("Content-Type".to_string(), "application/json".to_string());
         headers.insert(
             "Authorization".to_string(),
@@ -1351,18 +1360,35 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
                 get_str(account, "access_token").unwrap_or_default()
             ),
         );
-        headers.insert("X-Agent-Core".to_string(), "agent-cli".to_string());
         headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
         headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
-        headers.insert("X-Agent-Runtime".to_string(), "local-agent".to_string());
-        headers.insert("X-Agent-Type".to_string(), "main".to_string());
+        headers.insert(
+            "X-Client-Version".to_string(),
+            identity.client_version.clone(),
+        );
+        headers.insert("X-Client-Platform".to_string(), platform.to_string());
+        headers.insert(
+            "X-Client-Product".to_string(),
+            "workbuddy-desktop".to_string(),
+        );
+        headers.insert("X-CodeBuddy-Request".to_string(), "1".to_string());
+        headers.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
         headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
         headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
-        headers.insert("X-IDE-Version".to_string(), "5.13.2".to_string());
+        headers.insert(
+            "X-IDE-Version".to_string(),
+            identity.client_version.clone(),
+        );
+        headers.insert("X-Private-Data".to_string(), "true".to_string());
         headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
         headers.insert("X-Product".to_string(), "SaaS".to_string());
         if let Some(uid) = get_str(account, "uid") {
             headers.insert("X-User-Id".to_string(), uid);
+        }
+        if let Some(eid) = get_str(account, "enterpriseId").or_else(|| get_str(account, "enterprise_id"))
+        {
+            headers.insert("X-Enterprise-Id".to_string(), eid.clone());
+            headers.insert("X-Tenant-Id".to_string(), eid);
         }
         return headers;
     }
@@ -1659,10 +1685,11 @@ mod tests {
         assert_eq!(meta["createdAt"], json!(456789));
     }
 
-    /// issue #345：CN chat 头对齐 WorkBuddy 5.13.2 客户端集合。
+    /// CN chat 头对齐本机 WorkBuddy 5.14.2 桌面客户端集合。
     ///
-    /// 钉住三件事：① 键集合恰好 14 个（+ 会话头族 9 个 + UA = 上游看到的 24 个）；
-    /// ② 被移除的 web 侧 / 企业 / 部门缺省头一个都不能回来；③ 仍绝不携带 refresh token。
+    /// 钉住四件事：① 键集合与官方 5.14.2 网关头一致；② 不再出现 agent-cli 身份头
+    /// （`X-Agent-Core` / `X-Agent-Runtime` / `X-Agent-Type`）；③ `X-IDE-Version` 与
+    /// `X-Client-Version` 跟随安装探测而非写死 5.13.2；④ 仍绝不携带 refresh token。
     #[test]
     fn build_chat_headers_cn_matches_client_set_and_never_carries_refresh_token() {
         let acc = json!({
@@ -1681,22 +1708,27 @@ mod tests {
                 "Accept",
                 "Authorization",
                 "Content-Type",
-                "X-Agent-Core",
                 "X-Agent-Intent",
                 "X-Agent-Purpose",
-                "X-Agent-Runtime",
-                "X-Agent-Type",
+                "X-Client-Platform",
+                "X-Client-Product",
+                "X-Client-Version",
+                "X-CodeBuddy-Request",
                 "X-Domain",
+                "X-Enterprise-Id",
                 "X-IDE-Name",
                 "X-IDE-Type",
                 "X-IDE-Version",
+                "X-Private-Data",
                 "X-Product",
+                "X-Requested-With",
+                "X-Tenant-Id",
                 "X-User-Id",
             ]
         );
         assert_eq!(
             headers.get("Accept").map(String::as_str),
-            Some("application/json, text/event-stream")
+            Some("application/json")
         );
         assert_eq!(
             headers.get("Content-Type").map(String::as_str),
@@ -1707,7 +1739,6 @@ mod tests {
             Some("Bearer AT")
         );
         assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
-        // 账号 domain 是 www.codebuddy.cn，但 CN 出站固定为 www.workbuddy.cn。
         assert_eq!(
             headers.get("X-Domain").map(String::as_str),
             Some("www.workbuddy.cn")
@@ -1718,20 +1749,20 @@ mod tests {
             Some("conversation")
         );
         assert_eq!(
-            headers.get("X-Agent-Core").map(String::as_str),
-            Some("agent-cli")
-        );
-        assert_eq!(
             headers.get("X-Agent-Intent").map(String::as_str),
             Some("craft")
         );
         assert_eq!(
-            headers.get("X-Agent-Runtime").map(String::as_str),
-            Some("local-agent")
+            headers.get("X-CodeBuddy-Request").map(String::as_str),
+            Some("1")
         );
         assert_eq!(
-            headers.get("X-Agent-Type").map(String::as_str),
-            Some("main")
+            headers.get("X-Requested-With").map(String::as_str),
+            Some("XMLHttpRequest")
+        );
+        assert_eq!(
+            headers.get("X-Private-Data").map(String::as_str),
+            Some("true")
         );
         assert_eq!(
             headers.get("X-IDE-Name").map(String::as_str),
@@ -1741,16 +1772,32 @@ mod tests {
             headers.get("X-IDE-Type").map(String::as_str),
             Some("WorkBuddy")
         );
+        let expected_version = crate::modules::identity::resolve_chat_identity(Region::Cn)
+            .client_version;
         assert_eq!(
             headers.get("X-IDE-Version").map(String::as_str),
-            Some("5.13.2")
+            Some(expected_version.as_str())
         );
+        assert_eq!(
+            headers.get("X-Client-Version").map(String::as_str),
+            Some(expected_version.as_str())
+        );
+        assert_eq!(
+            headers.get("X-Client-Product").map(String::as_str),
+            Some("workbuddy-desktop")
+        );
+        for retired in ["X-Agent-Core", "X-Agent-Runtime", "X-Agent-Type"] {
+            assert!(
+                !headers.contains_key(retired),
+                "CN 不得再发 agent-cli 身份头 {retired}"
+            );
+        }
         // 安全红线：chat 头绝不携带 refresh token。
         assert!(!headers.contains_key("X-Refresh-Token"));
         assert!(!headers.values().any(|v| v == "SECRET_REFRESH"));
     }
 
-    /// CN 缺 `uid` / `domain` / 企业字段时：不发任何 `X-No-*` / 企业 / 部门缺省头，也不写空 `X-User-Id`。
+    /// CN 缺 `uid` / `domain` / 企业字段时：不发 `X-No-*` / 企业 / 部门缺省头，也不写空 `X-User-Id`。
     #[test]
     fn build_chat_headers_cn_omits_missing_identity_without_no_flags() {
         let acc = json!({"access_token": "AT"});
@@ -1760,11 +1807,13 @@ mod tests {
             "X-No-Enterprise-Id",
             "X-No-Department-Info",
             "X-Enterprise-Id",
+            "X-Tenant-Id",
             "Accept-Language",
             "Origin",
             "Referer",
-            "X-CodeBuddy-Request",
-            "X-Requested-With",
+            "X-Agent-Core",
+            "X-Agent-Runtime",
+            "X-Agent-Type",
         ] {
             assert!(
                 !headers.contains_key(removed),

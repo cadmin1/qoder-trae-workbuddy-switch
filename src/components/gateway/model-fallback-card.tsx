@@ -20,14 +20,23 @@
  */
 
 import { useEffect, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronUp, Plus, TriangleAlert } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, Trash2, TriangleAlert } from "lucide-react";
 
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CardHead } from "@/components/ui/card-head";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Switch } from "@/components/ui/switch";
+import { toast } from "sonner";
+
 import { useT } from "@/lib/i18n";
 import { scopeOf, type Scope } from "@/lib/scope";
 import { cn } from "@/lib/utils";
@@ -110,6 +119,8 @@ export function ModelFallbackCard({ region, scope: scopeProp, modelOptions, clas
    * 「会不会偷偷换模型」，属于卡片的身份，不能随配置区一起折掉。
    */
   const [expanded, setExpanded] = useState(false);
+  /** 等待确认删除的链（`from`）；`null` = 无确认弹窗。 */
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
     if (!view) void loadFallback(scope);
@@ -175,6 +186,33 @@ export function ModelFallbackCard({ region, scope: scopeProp, modelOptions, clas
           },
         ]),
       ),
+    });
+  }
+
+  async function onDeleteChain(from: string) {
+    const next: Record<
+      string,
+      {
+        targets: { scope: string | null; model: string }[];
+        triggers: FallbackTrigger[];
+        enabled: boolean;
+      }
+    > = {};
+    for (const chain of chains) {
+      if (chain.from === from) continue;
+      next[chain.from] = {
+        targets: chain.targets.map((target) => ({
+          scope: target.scope === scope ? null : target.scope,
+          model: target.model,
+        })),
+        triggers: chain.triggers,
+        enabled: chain.enabled,
+      };
+    }
+    await saveFallback(scope, { enabled: fallbackEnabled, chains: next });
+    setDeleting(null);
+    toast.success(t("shared.gateway.fallback.deleteOk"), {
+      description: t("shared.gateway.fallback.deleteOkDesc", { model: from }),
     });
   }
 
@@ -280,6 +318,7 @@ export function ModelFallbackCard({ region, scope: scopeProp, modelOptions, clas
                     baseline={view.baseline}
                     onEdit={() => setEditing(chain.from)}
                     onToggle={() => void onToggleChain(chain)}
+                    onDelete={() => setDeleting(chain.from)}
                   />
                 ))}
                 <p className="py-3 text-[11px] leading-relaxed text-muted-foreground">
@@ -313,6 +352,29 @@ export function ModelFallbackCard({ region, scope: scopeProp, modelOptions, clas
         editing={editing}
         onClose={() => setEditing(undefined)}
       />
+
+      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
+        <AlertDialogContent>
+          <div className="space-y-1.5">
+            <AlertDialogTitle className="text-base font-semibold">
+              {t("shared.gateway.fallback.deleteConfirmTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("shared.gateway.fallback.deleteConfirmDesc", { model: deleting ?? "" })}
+            </AlertDialogDescription>
+          </div>
+          <div className="flex justify-end gap-2">
+            <AlertDialogCancel>{t("shared.gateway.fallback.cancel")}</AlertDialogCancel>
+            <Button
+              variant="destructive"
+              data-act="gw-fallback-delete-confirm"
+              onClick={() => deleting && void onDeleteChain(deleting)}
+            >
+              {t("shared.gateway.fallback.delete")}
+            </Button>
+          </div>
+        </AlertDialogContent>
+      </AlertDialog>
     </Card>
   );
 }
@@ -326,6 +388,7 @@ function ChainRow({
   baseline,
   onEdit,
   onToggle,
+  onDelete,
 }: {
   chain: FallbackChainView;
   /** 入口作用域：用来判断哪些备选是**跨作用域**（要标出平台前缀）。 */
@@ -334,6 +397,7 @@ function ChainRow({
   baseline: FallbackTrigger[];
   onEdit: () => void;
   onToggle: () => void;
+  onDelete: () => void;
 }) {
   const t = useT();
   const extra = chain.triggers.filter((trigger) => !baseline.includes(trigger));
@@ -415,6 +479,17 @@ function ChainRow({
           aria-label={t("shared.gateway.fallback.drawer.edit", { model: chain.from })}
         >
           ⋯
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="px-2 text-muted-foreground hover:text-destructive"
+          data-act="gw-fallback-delete"
+          onClick={onDelete}
+          aria-label={t("shared.gateway.fallback.deleteAria", { model: chain.from })}
+          title={t("shared.gateway.fallback.delete")}
+        >
+          <Trash2 className="size-3.5" />
         </Button>
       </div>
 

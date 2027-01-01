@@ -41,9 +41,9 @@ pub const DEFAULT_LIST_IDE_VERSION_CODE: &str = "20260924";
 /// 签到 / 额度接口的 `app-version`。
 pub const DEFAULT_APP_VERSION: &str = "0.1.45";
 /// agent v3（`create_agent_task`）出站 IDE 版本回落常量（issue #347 第三轮）。
-pub const DEFAULT_V3_IDE_VERSION: &str = "3.4.38";
+pub const DEFAULT_V3_IDE_VERSION: &str = "3.4.46";
 /// agent v3 出站配套版本码回落常量。
-pub const DEFAULT_V3_IDE_VERSION_CODE: &str = "20261124";
+pub const DEFAULT_V3_IDE_VERSION_CODE: &str = "20260212";
 
 /// 环境变量名：网关 chat / catalog 的 IDE 版本。
 pub const ENV_IDE_VERSION: &str = "BUDDY_SWITCH_TRAE_IDE_VERSION";
@@ -319,10 +319,10 @@ mod tests {
         );
         // 本机探测到更新的真实客户端时采用探测值；更旧 / 其他编号流则回落常量。
         assert_eq!(
-            resolve_ide_version(None, Some("3.4.42"), DEFAULT_V3_IDE_VERSION),
-            "3.4.42"
+            resolve_ide_version(None, Some("3.4.50"), DEFAULT_V3_IDE_VERSION),
+            "3.4.50"
         );
-        for low in ["3.4.37", "0.1.69", "1.107.1", "not-a-semver"] {
+        for low in ["3.4.45", "0.1.69", "1.107.1", "not-a-semver"] {
             assert_eq!(
                 resolve_ide_version(None, Some(low), DEFAULT_V3_IDE_VERSION),
                 DEFAULT_V3_IDE_VERSION,
@@ -333,7 +333,7 @@ mod tests {
             resolve_ide_version_code(None, Some("20261224"), DEFAULT_V3_IDE_VERSION_CODE),
             "20261224"
         );
-        for bad in ["20261123", "2026-12-01", "12345"] {
+        for bad in ["20260211", "2026-12-01", "12345"] {
             assert_eq!(
                 resolve_ide_version_code(None, Some(bad), DEFAULT_V3_IDE_VERSION_CODE),
                 DEFAULT_V3_IDE_VERSION_CODE,

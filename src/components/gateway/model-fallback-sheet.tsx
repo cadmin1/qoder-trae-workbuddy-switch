@@ -18,9 +18,16 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
-import { TriangleAlert } from "lucide-react";
+import { Trash2, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -129,6 +136,7 @@ export function ModelFallbackSheet({
   const [draft, setDraft] = useState<Draft | null>(null);
   const [preview, setPreview] = useState<FallbackPreview | null>(null);
   const [saving, setSaving] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const open = editing !== undefined;
 
@@ -274,6 +282,49 @@ export function ModelFallbackSheet({
     };
     // `targetsKey` 是数组的稳定指纹（数组本身每次渲染都是新引用）。
   }, [scope, draft?.from, targetsKey]);
+
+  /** 删除第 index 行备选，并把后面的行前移、末尾补空行（保持 max_targets 行）。 */
+  function removeTarget(index: number) {
+    setDraft((prev) => {
+      if (!prev) return prev;
+      const targets = [...prev.targets];
+      targets.splice(index, 1);
+      while (targets.length < view.max_targets) {
+        targets.push({ scope: null, model: "" });
+      }
+      return { ...prev, targets };
+    });
+  }
+
+  /** 删除当前正在编辑的整条降级链：只移除本条，其它链原样保留（保存是整作用域覆盖）。 */
+  async function onDeleteChain() {
+    if (!editing) return;
+    const chains: ScopeFallbackConfig["chains"] = {};
+    for (const chain of view.chains) {
+      if (chain.from === editing) continue;
+      chains[chain.from] = {
+        targets: chain.targets.map((target) => ({
+          scope: target.scope === scope ? null : target.scope,
+          model: target.model,
+        })),
+        triggers: chain.triggers,
+        enabled: chain.enabled,
+      };
+    }
+    setSaving(true);
+    try {
+      await saveFallback(scope, { enabled: view.enabled, chains });
+      toast.success(t("shared.gateway.fallback.deleteOk"), {
+        description: t("shared.gateway.fallback.deleteOkDesc", { model: editing }),
+      });
+      setConfirmDelete(false);
+      onClose();
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function onSave() {
     if (!draft?.from) return;
@@ -543,6 +594,18 @@ export function ModelFallbackSheet({
                     >
                       ↓
                     </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="px-2 text-muted-foreground hover:text-destructive"
+                      disabled={!target.model.trim() && !crossScope}
+                      aria-label={t("shared.gateway.fallback.deleteTargetAria", { n: index + 1 })}
+                      title={t("shared.gateway.fallback.deleteTarget")}
+                      data-act="gw-fallback-remove-target"
+                      onClick={() => removeTarget(index)}
+                    >
+                      <X className="size-3.5" />
+                    </Button>
                   </div>
                   );
                 })}
@@ -679,6 +742,19 @@ export function ModelFallbackSheet({
         ) : null}
 
         <div className="flex gap-2 border-t border-border px-5 py-3">
+          {!isNew ? (
+            <Button
+              variant="outline"
+              className="text-destructive hover:text-destructive"
+              disabled={saving}
+              onClick={() => setConfirmDelete(true)}
+              data-act="gw-fallback-delete"
+              aria-label={t("shared.gateway.fallback.delete")}
+            >
+              <Trash2 className="size-3.5" />
+              {t("shared.gateway.fallback.delete")}
+            </Button>
+          ) : null}
           <Button variant="outline" className="flex-1" onClick={onClose}>
             {t("shared.gateway.fallback.cancel")}
           </Button>
@@ -690,6 +766,31 @@ export function ModelFallbackSheet({
             {t("shared.gateway.fallback.save")}
           </Button>
         </div>
+        <AlertDialog open={confirmDelete} onOpenChange={(next) => !saving && setConfirmDelete(next)}>
+          <AlertDialogContent>
+            <div className="space-y-1.5">
+              <AlertDialogTitle className="text-base font-semibold">
+                {t("shared.gateway.fallback.deleteConfirmTitle")}
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                {t("shared.gateway.fallback.deleteConfirmDesc", { model: editing ?? "" })}
+              </AlertDialogDescription>
+            </div>
+            <div className="flex justify-end gap-2">
+              <AlertDialogCancel disabled={saving}>
+                {t("shared.gateway.fallback.cancel")}
+              </AlertDialogCancel>
+              <Button
+                variant="destructive"
+                disabled={saving}
+                onClick={() => void onDeleteChain()}
+                data-act="gw-fallback-delete-confirm"
+              >
+                {t("shared.gateway.fallback.delete")}
+              </Button>
+            </div>
+          </AlertDialogContent>
+        </AlertDialog>
       </SheetContent>
     </Sheet>
   );

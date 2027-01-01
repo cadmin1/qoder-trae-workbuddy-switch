@@ -828,7 +828,10 @@ pub(crate) fn detected_cn_client_versions() -> (Option<String>, Option<String>) 
             let Ok(value) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
-            for key in ["ideVersion", "traeVersion", "version", "buildVersion"] {
+            // ★ `appVersion` 才是安装包版本：`manifest.json` / `product.json` 都有它；
+            // `product.json` 的 `version` 是 Electron/VS Code 基线（1.107.x），不能当
+            // Trae 版本，因此把 `appVersion` 放在首位并取最高版本。
+            for key in ["appVersion", "ideVersion", "traeVersion", "version", "buildVersion"] {
                 if let Some(raw) = value.get(key).and_then(|v| v.as_str()) {
                     let trimmed = raw.trim();
                     if let Some((maj, min, pat)) = super::versions::parse_semver_tuple(trimmed) {
@@ -841,12 +844,39 @@ pub(crate) fn detected_cn_client_versions() -> (Option<String>, Option<String>) 
                     }
                 }
             }
-            for key in ["ideVersionCode", "versionCode", "buildVersion"] {
-                if let Some(raw) = value.get(key).and_then(|v| v.as_str()) {
-                    let trimmed = raw.trim();
-                    if let Some(num) = super::versions::parse_yyyymmdd(trimmed) {
+            for key in ["ideVersionCode", "versionCode", "traeVersionCode", "buildVersion"] {
+                let raw = match value.get(key) {
+                    Some(Value::String(text)) => Some(text.trim().to_string()),
+                    Some(Value::Number(number)) => Some(number.to_string()),
+                    _ => None,
+                };
+                if let Some(trimmed) = raw {
+                    if let Some(num) = super::versions::parse_yyyymmdd(&trimmed) {
                         if best_code.as_ref().is_none_or(|cur| num > cur.0) {
-                            best_code = Some((num, trimmed.to_string()));
+                            best_code = Some((num, trimmed));
+                        }
+                    }
+                }
+            }
+        }
+        // AI 扩展的 `package.json` 带真实 `versionCode`（2026-12-31 本机 3.4.46 实测
+        // `extensions/ai-completion/package.json` → `versionCode: 20260212`）；它不在
+        // 上面几个清单文件里，补齐这一来源，避免版本码永远回落旧常量。
+        let ext_pkg = root
+            .join("extensions")
+            .join("ai-completion")
+            .join("package.json");
+        if let Ok(text) = std::fs::read_to_string(&ext_pkg) {
+            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                let raw = match value.get("versionCode") {
+                    Some(Value::String(text)) => Some(text.trim().to_string()),
+                    Some(Value::Number(number)) => Some(number.to_string()),
+                    _ => None,
+                };
+                if let Some(trimmed) = raw {
+                    if let Some(num) = super::versions::parse_yyyymmdd(&trimmed) {
+                        if best_code.as_ref().is_none_or(|cur| num > cur.0) {
+                            best_code = Some((num, trimmed));
                         }
                     }
                 }

@@ -652,6 +652,33 @@ fn stable_conversation_id(source: &str, salt: &str) -> String {
     uuid::Uuid::from_bytes(bytes).to_string()
 }
 
+/// 取出改写后请求体里的 `conversation_id`（agent v3 复用同一字段）。
+pub(crate) fn conversation_id_from_body(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Value>(body)
+        .ok()?
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// 把三个由内容派生的稳定 ID 全部换成一次性随机 UUID。
+///
+/// 用于两类场景：
+/// 1. 上游对某个 `conversation_id` 返回 `access_rejected [U002]`（该会话被临时拉黑，
+///    继续用同一 ID 换号重试只会 6 连 403 —— issue #387）；换一套全新会话身份等价于
+///    官方客户端「新开会话」；
+/// 2. 已进入隔离期的会话 ID 后续请求主动避开。
+pub(crate) fn randomize_session_ids(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.insert("conversation_id".into(), json!(uuid_like()));
+    object.insert("session_id".into(), json!(uuid_like()));
+    object.insert("project_id".into(), json!(uuid_like()));
+}
+
 /// 从 OpenAI 请求体读取模型名；缺失或空白时用 `default_model`。
 pub fn model_of(body: &Value, default_model: &str) -> String {
     body.get("model")

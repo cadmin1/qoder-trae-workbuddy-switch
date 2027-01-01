@@ -148,7 +148,7 @@ pub(crate) fn epoch_ms(value: Option<&Value>) -> Option<i64> {
     })
 }
 
-pub(crate) fn jwt_exp_ms(token: &str) -> Option<i64> {
+pub(crate) fn jwt_claim_ms(token: &str, claim: &str) -> Option<i64> {
     let token = token.trim();
     let token = token.strip_prefix("Cloud-IDE-JWT ").unwrap_or(token).trim();
     let payload = token.split('.').nth(1)?;
@@ -158,7 +158,18 @@ pub(crate) fn jwt_exp_ms(token: &str) -> Option<i64> {
     )
     .ok()?;
     let value: Value = serde_json::from_slice(&decoded).ok()?;
-    epoch_ms(value.get("exp"))
+    epoch_ms(value.get(claim))
+}
+
+fn jwt_exp_ms(token: &str) -> Option<i64> {
+    jwt_claim_ms(token, "exp")
+}
+
+/// JWT 签发时间（`iat`）。同一秒内轮换的两枚 access_token 可能 `exp` 完全相同，
+/// 只比 `exp` 会把「客户端已刷新到新一代」误判成旧代，随后我方拿旧 refresh_token
+/// 去刷新，触发 reuse detection 把官方客户端整族会话吊销。
+fn jwt_iat_ms(token: &str) -> Option<i64> {
+    jwt_claim_ms(token, "iat")
 }
 
 fn token_str(value: &Value, key: &str) -> Option<String> {
@@ -885,6 +896,20 @@ fn generation_is_newer(account: &Value, generation: &Generation) -> bool {
     }
     let current_exp = account_expires_at(account);
     let current_at = account_refreshed_at(account);
+    // `iat` 比 `exp` 更敏感：同一秒轮换时 `exp` 相同，`iat` 也相同；至少当候选
+    // `iat` 更大时一定是更新代，避免漏掉刚轮换的客户端凭据后误用旧 refresh_token。
+    let current_access = account_access_token(account);
+    if let (Some(candidate_iat), Some(current_iat)) = (
+        jwt_iat_ms(&generation.access_token),
+        current_access.as_deref().and_then(jwt_iat_ms),
+    ) {
+        if candidate_iat > current_iat {
+            return true;
+        }
+        if candidate_iat < current_iat {
+            return false;
+        }
+    }
     if let (Some(candidate_exp), Some(current_exp)) = (generation.expires_at, current_exp) {
         if candidate_exp > current_exp.saturating_add(1000) {
             return true;

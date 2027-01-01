@@ -77,11 +77,33 @@ pub const AUTH_RELOCATED_SINCE: (u32, u32, u32) = (5, 13, 0);
 /// - 5.13 的迁移状态机（`.migrated` / `already-migrated`）在 5.11.3 里**不存在**，
 ///   只能在 5.13 真机上验证；本模块的 ②、④ 是对该行为的建模。
 pub fn config_root_for(region: Region) -> PathBuf {
-    if let Ok(dir) = std::env::var("WORKBUDDY_CONFIG_DIR") {
+    let mut env_dir = std::env::var("WORKBUDDY_CONFIG_DIR").ok().and_then(|dir| {
         let dir = dir.trim();
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
+        if dir.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(dir))
         }
+    });
+    // ★ 测试隔离（回归：2027-01-01 真机登出事故）：WorkBuddy 宿主进程会把
+    //   `WORKBUDDY_CONFIG_DIR` 注入子进程环境，且它在本函数里**优先于**
+    //   `home_dir()` 的 `BUDDY_SWITCH_HOME` 测试覆盖生效 —— 后果是 lib 单元测试里
+    //   所有 auth_file 读写（含 HomeOverrideGuard 隔离过的用例）都落到**真实**
+    //   `~/.workbuddy/auth/workbuddy-desktop.info`，客户端 daemon 检测到
+    //   sessionState 被替换立即判定 `confirmed_expiry` 并登出。
+    //
+    //   精确判定：覆盖生效时，指向覆盖 home **之内**的环境变量是测试自己设置的
+    //   （既有 `resolve_*` 用例依赖它，照常生效）；指向**之外**的一律视为宿主
+    //   注入的真实凭据根，测试期忽略。
+    #[cfg(test)]
+    if let (Some(home), Some(dir)) = (crate::modules::config::home_override_dir(), env_dir.as_ref())
+    {
+        if !dir.starts_with(&home) {
+            env_dir = None;
+        }
+    }
+    if let Some(dir) = env_dir {
+        return dir;
     }
     let name = match region {
         Region::Cn => ".workbuddy",
@@ -1495,6 +1517,55 @@ mod tests {
             saved["nickname"]
         );
 
+        drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ★ 回归：宿主注入的 `WORKBUDDY_CONFIG_DIR` 不得压过 home 覆盖 —— 否则
+    ///   auth_file 测试会读写真实客户端凭据，客户端 daemon 立即登出
+    ///   （2027-01-01 真机事故：四次登录态失效与四次测试运行时间一一对应）。
+    #[test]
+    fn config_root_prefers_home_override_over_host_injected_env() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-config-root-iso-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+
+        // 模拟宿主注入：指向真实配置根（覆盖 home 之外）。
+        let real_root = {
+            let previous = std::env::var_os("BUDDY_SWITCH_HOME");
+            std::env::remove_var("BUDDY_SWITCH_HOME");
+            let real = crate::modules::config::home_dir().join(".workbuddy");
+            match previous {
+                Some(value) => std::env::set_var("BUDDY_SWITCH_HOME", value),
+                None => std::env::remove_var("BUDDY_SWITCH_HOME"),
+            }
+            real
+        };
+        std::env::set_var("WORKBUDDY_CONFIG_DIR", &real_root);
+
+        let root = config_root_for(Region::Cn);
+        assert!(
+            root.starts_with(&dir),
+            "home 覆盖必须压过宿主注入的 WORKBUDDY_CONFIG_DIR: {root:?}"
+        );
+        assert!(
+            auth_file_path_for(Region::Cn).starts_with(&dir),
+            "认证文件必须落在覆盖后的临时 home 里"
+        );
+
+        // 指向覆盖 home **之内**的环境变量是测试自设语义，必须照常生效。
+        let inner = dir.join("wb-config");
+        std::env::set_var("WORKBUDDY_CONFIG_DIR", &inner);
+        assert_eq!(
+            config_root_for(Region::Cn),
+            inner,
+            "覆盖 home 之内的工作目录语义不得被吞掉"
+        );
+
+        std::env::remove_var("WORKBUDDY_CONFIG_DIR");
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
     }

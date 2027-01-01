@@ -233,6 +233,11 @@ pub(crate) struct HomeOverrideGuard {
 impl HomeOverrideGuard {
     /// 取锁并把 [`BUDDY_SWITCH_HOME_ENV`] 指向 `dir`（调用方需保证 `dir` 已存在，
     /// 否则 [`validate_home_override`] 会忽略它）。
+    ///
+    /// 注意：不在这里移除宿主注入的 `WORKBUDDY_CONFIG_DIR` —— 既有 `resolve_*`
+    /// 用例会在覆盖 home **之内**设置该变量来测环境变量语义。真正的隔离由
+    /// `auth_file::config_root_for` 完成：覆盖生效时指向覆盖 home **之外**的
+    /// 环境变量（= 宿主注入的真实凭据根）一律忽略。
     pub(crate) fn set(dir: &std::path::Path) -> Self {
         let lock = env_lock();
         let previous_new = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
