@@ -75,8 +75,9 @@ jobs:
         shell: bash
         run: |
           cargo build -p buddy-switch-server --release
+          ls target/release/*.exe
           mkdir -p dist-bin
-          cp target/release/buddy-switch-server.exe dist-bin/buddy-switch-win32-x64.exe
+          cp target/release/buddy-switch.exe dist-bin/buddy-switch-win32-x64.exe
           ls -l dist-bin/
 
       # 纯 cargo 构建（不经 tauri bundler → 不需要 updater 签名），前端 dist 已由 tauri 上下文嵌入。
