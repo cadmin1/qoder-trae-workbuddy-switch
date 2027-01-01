@@ -37,9 +37,14 @@ jobs:
       - name: npm ci
         run: npm ci --no-audit --no-fund
 
-      # MSVC 目标同样要 perl 编 vendored OpenSSL（sqlcipher）。runner 预装 Strawberry Perl。
-      # ⚠️ GITHUB_PATH 必须写 Windows 路径（POSIX 路径不会被转换，cargo 会回落到
-      #    Git 自带的残缺 perl —— 缺 Params/Check.pm，Configure 直接失败）。
+      # MSVC 目标同样要 perl 编 vendored OpenSSL（sqlcipher）。
+      # ⚠️ 新版 windows-latest 镜像已不再预装 Strawberry Perl，且 Git 自带的
+      #    perl 缺 Locale::Maketext::Simple ⇒ Configure 必败。用 choco 显式装。
+      # ⚠️ GITHUB_PATH 必须写 Windows 路径（POSIX 路径不会被转换）。
+      - name: Install Strawberry Perl
+        shell: bash
+        run: choco install strawberryperl -y --no-progress
+
       - name: Put Strawberry Perl on PATH
         shell: bash
         run: |
