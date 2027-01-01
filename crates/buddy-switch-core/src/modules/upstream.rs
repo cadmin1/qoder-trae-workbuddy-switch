@@ -788,7 +788,7 @@ impl UpstreamClient {
         // 定案前不要「顺手对齐」成 `plugin`：那是拿未验证的第三方结论
         // 替换另一个未验证的取值，风险对等而收益不明。
         headers.insert("X-Auth-Refresh-Source".to_string(), "plugin".to_string());
-        if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+        if let Some(token) = crate::modules::turing::device_token_wait(region, std::time::Duration::from_secs(5)) {
             headers.insert("X-Device-Token".to_string(), token);
         }
         if let Some(eid) =

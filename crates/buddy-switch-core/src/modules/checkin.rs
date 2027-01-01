@@ -115,7 +115,7 @@ async fn checkin_request_for(region: Region, path: &str, account: &Value) -> Val
     let mut headers = build_auth_headers(account);
     // 官方 device-token.js：checkin 属于图灵风控场景，需带 `X-Device-Token`。
     if crate::modules::turing::needs_device_token_path(path) {
-        if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+        if let Some(token) = crate::modules::turing::device_token_wait(region, std::time::Duration::from_secs(3)) {
             headers.insert("X-Device-Token".to_string(), token);
         }
     }

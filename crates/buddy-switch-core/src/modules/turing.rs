@@ -76,22 +76,33 @@ pub fn cached_device_token(region: Region) -> Option<String> {
 
 /// 非阻塞获取设备 token：有新鲜缓存立即返回；没有缓存立即返回 None 并触发一次后台拉取。
 pub fn cached_device_token_or_prefetch(region: Region) -> Option<String> {
-    if cfg!(not(target_os = "windows")) {
-        return None;
-    }
     if let Some(t) = cached_device_token(region) {
         return Some(t);
     }
+    prewarm_async(region);
+    None
+}
 
+/// 后台预热一次设备 token（单飞：已有预热在跑时不重复起子进程）。
+///
+/// 供应用启动 / 发起登录时调用：图灵原生模块由 Electron 子进程加载，冷拉约 4~5 秒；
+/// 提前预热后，登录轮询 `/auth/token`、刷新、签到时缓存已就绪，可直接带上
+/// `X-Device-Token`（对齐官方 `deviceTokenPresent=true`）。
+pub fn prewarm_async(region: Region) {
+    if cfg!(not(target_os = "windows")) {
+        return;
+    }
+    if cached_device_token(region).is_some() {
+        return;
+    }
     let key = format!("{}", region.as_str());
     {
         let mut guard = pending().lock().unwrap_or_else(|p| p.into_inner());
-        if guard.contains(&key) {
-            return None;
+        if !guard.insert(key.clone()) {
+            return;
         }
-        guard.insert(key.clone());
     }
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name(format!("turing-prefetch-{}", region.as_str()))
         .spawn(move || {
             let result = fetch_token_sync(region);
@@ -108,9 +119,36 @@ pub fn cached_device_token_or_prefetch(region: Region) -> Option<String> {
                     },
                 );
             }
-        })
-        .ok();
-    None
+        });
+    if spawned.is_err() {
+        pending()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&format!("{}", region.as_str()));
+    }
+}
+
+/// 有界等待设备 token：缓存命中立即返回；未命中触发（或等待进行中的）后台拉取，
+/// 最多等待 `timeout`。对齐官方 `composeDeviceRiskWithin(5e3)`：登录换票 / 刷新
+/// 这类强风控场景官方会等几秒带上 `X-Device-Token`，而不是空手发请求。
+pub fn device_token_wait(region: Region, timeout: std::time::Duration) -> Option<String> {
+    if cfg!(not(target_os = "windows")) {
+        return None;
+    }
+    if let Some(t) = cached_device_token(region) {
+        return Some(t);
+    }
+    prewarm_async(region);
+    let deadline = Instant::now() + timeout;
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if let Some(t) = cached_device_token(region) {
+            return Some(t);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
 }
 
 /// 主动预拉一次（供后台任务在首次刷新/签到前调用；返回是否拿到了可用缓存）。

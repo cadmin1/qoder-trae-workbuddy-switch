@@ -442,6 +442,13 @@ pub fn run() {
             //   放在最前面 —— 它要成为日志文件里的**第一条**记录，之后所有诊断都排在它后面；
             //   晚一步调用就会丢掉「tray 初始化阶段」可能出现的错误。
             runtime_log::init("Buddy Switch 桌面端");
+            // 预热图灵设备令牌（后台子进程 ~4s）：登录/刷新/签到首次请求即可带 `X-Device-Token`。
+            buddy_switch_core::modules::turing::prewarm_async(
+                buddy_switch_core::modules::region::Region::Cn,
+            );
+            buddy_switch_core::modules::turing::prewarm_async(
+                buddy_switch_core::modules::region::Region::Global,
+            );
             // ★ 图形栈诊断（issue #80）：报告「点了没反应」时，第一件要确认的事是
             //   「会话类型 + WebKit 合成路径」，而此前日志里一个字都没有 ——
             //   用户贴出来的日志总是「很干净」，排查只能靠猜。

@@ -35,6 +35,50 @@ fn oauth_states() -> &'static Mutex<HashMap<String, OAuthInfo>> {
 }
 
 /// 发起 CN 登录。
+/// 登录接口基址（对齐官方客户端配置的 endpoint）：
+/// - CN：官方 5.14.2 `product.json` 的 `endpoint = https://www.workbuddy.cn`（不是
+///   `billing_base` 的 `www.codebuddy.cn`）。此前 CN 登录打到 codebuddy.cn，签发的
+///   令牌 iss/domain 都是 codebuddy.cn realm，与桌面端 workbuddy.cn 会话族不一致。
+/// - Global：`https://www.workbuddy.ai`（与官方一致）。
+fn login_base_for(region: Region) -> &'static str {
+    match region {
+        Region::Cn => crate::modules::region::CN_WORKBUDDY_API_BASE,
+        _ => region_spec(region).billing_base,
+    }
+}
+
+/// 登录请求头（对齐官方 `ExternalLinkAuthenticationProvider`）：
+/// - `X-Custom-Channel-Id: unknown` + 可选 `X-Device-Token`（图灵设备令牌）
+///   —— 官方日志实证 `[auth/state] prepared headers channelId=unknown deviceTokenPresent=true`；
+/// - 未登录的 `auth/state` 与 `/auth/token` 轮询带 `X-No-Authorization` 等四个 X-No-* 头；
+/// - User-Agent 用客户端身份 UA（与官方刷新/登录一致）。
+fn login_headers(
+    region: Region,
+    device_token: Option<String>,
+    no_auth: bool,
+) -> HashMap<String, String> {
+    let mut headers = HashMap::new();
+    let identity = crate::modules::identity::resolve_chat_identity(region);
+    if let Ok(ua) = crate::modules::identity::chat_user_agent(
+        region,
+        &identity.client_version,
+        identity.cli_version.as_deref(),
+    ) {
+        headers.insert("User-Agent".to_string(), ua);
+    }
+    headers.insert("X-Custom-Channel-Id".to_string(), "unknown".to_string());
+    if let Some(token) = device_token.filter(|t| !t.trim().is_empty()) {
+        headers.insert("X-Device-Token".to_string(), token);
+    }
+    if no_auth {
+        headers.insert("X-No-Authorization".to_string(), "true".to_string());
+        headers.insert("X-No-User-Id".to_string(), "true".to_string());
+        headers.insert("X-No-Enterprise-Id".to_string(), "true".to_string());
+        headers.insert("X-No-Department-Info".to_string(), "true".to_string());
+    }
+    headers
+}
+
 pub async fn oauth_start() -> Result<Value, String> {
     oauth_start_for(Region::Cn).await
 }
@@ -42,11 +86,15 @@ pub async fn oauth_start() -> Result<Value, String> {
 /// 发起指定 region 的登录：向官方申请 state，返回 loginId / verificationUri / expiresIn。
 pub async fn oauth_start_for(region: Region) -> Result<Value, String> {
     let spec = region_spec(region);
-    let base = spec.billing_base;
+    let base = login_base_for(region);
     let platform = spec.platform;
     let login_id = format!("wb_{}", uuid::Uuid::new_v4().simple());
     let url = format!("{base}{WORKBUDDY_API_PREFIX}/auth/state?platform={platform}");
-    let resp = http_request(&url, "POST", Some(json!({})), None).await;
+    // 提前预热图灵设备令牌：官方在登录换票（token-issue 场景）会带 X-Device-Token，
+    // 这里在发起登录时后台预热，用户扫码/输验证码期间完成拉取，轮询时可直接命中缓存。
+    crate::modules::turing::prewarm_async(region);
+    let headers = login_headers(region, crate::modules::turing::cached_device_token(region), true);
+    let resp = http_request(&url, "POST", Some(json!({})), Some(&headers)).await;
     let data = resp.get("data").cloned().unwrap_or_else(|| json!({}));
     let state = data
         .get("state")
@@ -95,7 +143,7 @@ pub async fn oauth_poll(login_id: &str) -> Value {
 
 /// 轮询一次指定 region 的官方 token 接口。成功则拉取账号信息并入库。
 pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
-    let base = region_spec(region).billing_base;
+    let base = login_base_for(region);
     let state = {
         let mut map = oauth_states().lock().unwrap();
         let Some(info) = map.get_mut(login_id) else {
@@ -124,7 +172,12 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
     };
 
     let url = format!("{base}{WORKBUDDY_API_PREFIX}/auth/token?state={state}");
-    let resp = http_request(&url, "GET", None, None).await;
+    // 官方 `loopGetToken` 用 `composeDeviceRiskWithin(5e3)` 等待设备令牌后带 X-Device-Token
+    // 轮询换票（device-token.js 的 token-issue 场景）。这里同样带上有界等待的设备令牌。
+    let device_token =
+        crate::modules::turing::device_token_wait(region, std::time::Duration::from_secs(5));
+    let poll_headers = login_headers(region, device_token.clone(), true);
+    let resp = http_request(&url, "GET", None, Some(&poll_headers)).await;
     let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
     if code != 0 && code != 200 {
         return json!({"done": false});
@@ -140,9 +193,9 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
         return json!({"done": false});
     }
 
-    // 拉取账号信息
+    // 拉取账号信息（带同一套登录头 + 设备令牌）
     let account_url = format!("{base}{WORKBUDDY_API_PREFIX}/login/account?state={state}");
-    let mut headers = HashMap::new();
+    let mut headers = login_headers(region, device_token, false);
     headers.insert(
         "Authorization".to_string(),
         format!("Bearer {access_token}"),
@@ -297,6 +350,27 @@ fn oauth_profile_email(profile: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_base_and_headers_follow_official_client() {
+        assert_eq!(login_base_for(Region::Cn), "https://www.workbuddy.cn");
+        assert_eq!(login_base_for(Region::Global), "https://www.workbuddy.ai");
+
+        let h = login_headers(Region::Cn, Some("dev-token-xyz".to_string()), true);
+        assert_eq!(h.get("X-Custom-Channel-Id").map(String::as_str), Some("unknown"));
+        assert_eq!(h.get("X-Device-Token").map(String::as_str), Some("dev-token-xyz"));
+        assert_eq!(h.get("X-No-Authorization").map(String::as_str), Some("true"));
+        assert_eq!(h.get("X-No-User-Id").map(String::as_str), Some("true"));
+        assert_eq!(h.get("X-No-Enterprise-Id").map(String::as_str), Some("true"));
+        assert_eq!(h.get("X-No-Department-Info").map(String::as_str), Some("true"));
+        assert!(h.get("User-Agent").map(|ua| ua.starts_with("WorkBuddy/")).unwrap_or(false));
+
+        // 账号快照请求（已登录）：带设备令牌，不带 X-No-Authorization
+        let h2 = login_headers(Region::Global, None, false);
+        assert!(!h2.contains_key("X-Device-Token"));
+        assert!(!h2.contains_key("X-No-Authorization"));
+        assert_eq!(h2.get("X-Custom-Channel-Id").map(String::as_str), Some("unknown"));
+    }
 
     #[test]
     fn oauth_profile_without_email_does_not_use_nickname_or_uid() {

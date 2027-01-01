@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use crate::modules::config::{atomic_write, now_ms};
 use crate::modules::product::{scope_of_wb_region, Scope};
 use crate::modules::region::{
-    accounts_file_for, accounts_trash_file_for, region_of, region_spec, Region,
+    accounts_file_for, accounts_trash_file_for, region_of, Region,
 };
 
 /// Lenient reader kept for diagnostics and tests. Production account reads use
