@@ -65,6 +65,7 @@
 
 ## 构建与产物
 
+- 编译踩坑记录（Windows / MSVC / vendored OpenSSL / GitHub Actions / 测试隔离等）见 [docs/FORK-BUILD-NOTES.md](FORK-BUILD-NOTES.md)。
 - 通过 GitHub Actions 的 `fork-build` 工作流在 Windows（MSVC）上构建 release 可执行文件。
 - 发布资产（GitHub Releases）：
   - `buddy-switch-rust.exe` — 桌面应用本体（前端已嵌入）
