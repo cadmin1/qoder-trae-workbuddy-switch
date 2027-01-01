@@ -38,19 +38,33 @@ jobs:
         run: npm ci --no-audit --no-fund
 
       # MSVC 目标同样要 perl 编 vendored OpenSSL（sqlcipher）。
-      # ⚠️ 新版 windows-latest 镜像已不再预装 Strawberry Perl，且 Git 自带的
-      #    perl 缺 Locale::Maketext::Simple ⇒ Configure 必败。用 choco 显式装。
-      # ⚠️ GITHUB_PATH 必须写 Windows 路径（POSIX 路径不会被转换）。
-      - name: Install Strawberry Perl
-        shell: bash
-        run: choco install strawberryperl -y --no-progress
-
-      - name: Put Strawberry Perl on PATH
+      # ⚠️ runner 的 Git 自带 perl 缺 Locale::Maketext::Simple ⇒ Configure 必败。
+      #    Strawberry 已随镜像安装但不在 PATH 前列 —— 这里探测其真实安装位置，
+      #    用 openssl-src 官方的 OPENSSL_SRC_PERL 指定绝对路径，不赌 PATH。
+      - name: Locate Strawberry Perl
         shell: bash
         run: |
-          echo "C:\\strawberry\\perl\\bin" >> $GITHUB_PATH
-          echo "C:\\strawberry\\c\\bin" >> $GITHUB_PATH
-          perl -v | head -3 || true
+          echo "--- command -v perl ---"; command -v perl || true
+          echo "--- candidates ---"
+          for d in /c/Strawberry /c/ProgramData/chocolatey/lib/strawberryperl /c/StrawberryPerl; do
+            [ -e "$d" ] && echo "EXISTS: $d" || echo "missing: $d"
+          done
+          P=""
+          for c in /c/Strawberry/perl/bin/perl.exe \
+                   /c/ProgramData/chocolatey/lib/strawberryperl/tools/perl/perl/bin/perl.exe; do
+            [ -f "$c" ] && { P="$c"; break; }
+          done
+          if [ -z "$P" ]; then
+            P=$(find /c/ProgramData/chocolatey /c/Strawberry -name perl.exe -path '*bin*' 2>/dev/null | head -1)
+          fi
+          if [ -z "$P" ]; then
+            echo "::error::找不到 Strawberry Perl"
+            exit 1
+          fi
+          WP=$(cygpath -w "$P")
+          echo "perl = $WP"
+          "$WP" -v | head -2
+          echo "OPENSSL_SRC_PERL=$WP" >> $GITHUB_ENV
 
       - name: Build frontend
         shell: bash
