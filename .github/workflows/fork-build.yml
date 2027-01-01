@@ -1,0 +1,72 @@
+name: fork-build
+
+# Fork 专用测试构建：不签名、不打 NSIS，产出可直接运行的 release exe。
+# 目的：本地 mingw 工具链编 vendored OpenSSL 受阻，改用 CI 的 MSVC 工具链快速出测试包。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-win-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Rust (MSVC stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Stamp version
+        shell: bash
+        run: node scripts/stamp-version.mjs
+
+      - name: Generate release notes
+        shell: bash
+        run: node scripts/gen-release-notes.mjs --json src/data/release-notes.json
+
+      - name: npm ci
+        run: npm ci --no-audit --no-fund
+
+      # MSVC 目标同样要 perl 编 vendored OpenSSL（sqlcipher）。runner 预装 Strawberry Perl。
+      - name: Put Strawberry Perl on PATH
+        shell: bash
+        run: echo "/c/strawberry/perl/bin:/c/strawberry/c/bin" >> $GITHUB_PATH
+
+      - name: Build frontend
+        shell: bash
+        run: npm run build
+
+      # server 二进制 rust-embed 嵌入 ../../dist/，必须在前端构建之后。
+      - name: Build server binary
+        shell: bash
+        run: |
+          cargo build -p buddy-switch-server --release
+          mkdir -p dist-bin
+          cp target/release/buddy-switch-server.exe dist-bin/buddy-switch-win32-x64.exe
+          ls -l dist-bin/
+
+      # 纯 cargo 构建（不经 tauri bundler → 不需要 updater 签名），前端 dist 已由 tauri 上下文嵌入。
+      - name: Build desktop app (raw exe)
+        shell: bash
+        run: |
+          cargo build -p buddy-switch-rust --release
+          ls -l target/release/buddy-switch-rust.exe
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: buddy-switch-win-x64-test
+          path: |
+            target/release/buddy-switch-rust.exe
+            dist-bin/buddy-switch-win32-x64.exe
+          if-no-files-found: error
