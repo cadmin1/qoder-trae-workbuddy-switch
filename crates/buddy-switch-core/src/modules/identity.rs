@@ -266,12 +266,83 @@ fn parse_version_tuple(version: &str) -> Option<(u64, u64, u64)> {
 /// 顺序：explicit env → 已探测 exe 所在目录（`versions/<ver>` 优先）→
 /// `%LOCALAPPDATA%\Programs\WorkBuddy(AI)\versions\*`。
 #[cfg(target_os = "windows")]
+/// 从客户端 `product.json` 判定该安装属于国内版还是国际版。
+///
+/// 实锤字段：CN `applicationName=WorkBuddy` / `authentication.attributes.platform=workbuddy`；
+/// Global `applicationName=workbuddy-ai` / `isOversea=true` / platform=`workbuddy-ai`。
+pub(crate) fn detect_product_region(text: &str) -> Option<Region> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let auth_platform = v
+        .pointer("/authentication/attributes/platform")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let app = v
+        .get("applicationName")
+        .or_else(|| v.get("productName"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let oversea = v.get("isOversea").and_then(|x| x.as_bool()).unwrap_or(false);
+    let is_global = oversea
+        || auth_platform.eq_ignore_ascii_case("workbuddy-ai")
+        || app.eq_ignore_ascii_case("workbuddy-ai")
+        || app.eq_ignore_ascii_case("workbuddy ai");
+    if is_global {
+        return Some(Region::Global);
+    }
+    let is_cn = auth_platform.eq_ignore_ascii_case("workbuddy")
+        || app.eq_ignore_ascii_case("workbuddy");
+    if is_cn {
+        return Some(Region::Cn);
+    }
+    None
+}
+
+/// 判断一个安装根 / 版本目录是否属于 `region`。
+///
+/// 找不到 `product.json`（测试临时目录 / 旧布局 / 仅清单文件）时返回 `true`，
+/// 保持既有行为；找到时按 [`detect_product_region`] 严格过滤，避免国内版与
+/// 国际版共存时把对方安装误当成自己的（如 Global 误读 CN 的 5.14.2 配置）。
+pub(crate) fn dir_matches_region(dir: &Path, region: Region) -> bool {
+    const REL: &str = "resources/app.asar.unpacked/cli/product.json";
+    let mut cfg_paths: Vec<PathBuf> = Vec::new();
+    let direct = dir.join(REL);
+    if direct.is_file() {
+        cfg_paths.push(direct);
+    }
+    if let Ok(rd) = std::fs::read_dir(dir.join("versions")) {
+        for entry in rd.flatten() {
+            let p = entry.path().join(REL);
+            if p.is_file() {
+                cfg_paths.push(p);
+            }
+        }
+    }
+    if cfg_paths.is_empty() {
+        return true;
+    }
+    cfg_paths.iter().any(|p| {
+        std::fs::read_to_string(p)
+            .ok()
+            .and_then(|t| detect_product_region(&t))
+            .map(|r| r == region)
+            .unwrap_or(true)
+    })
+}
+
 fn installed_app_version_windows(region: Region) -> Option<(String, String)> {
     let mut roots: Vec<PathBuf> = Vec::new();
-    if let Ok(dir) = std::env::var(ENV_INSTALL_DIR) {
-        let dir = dir.trim();
-        if !dir.is_empty() {
-            roots.push(PathBuf::from(dir));
+    for var in crate::modules::process::env_install_dir_vars(region) {
+        if let Ok(dir) = std::env::var(var) {
+            let dir = dir.trim();
+            if !dir.is_empty() && !roots.iter().any(|r| r.as_os_str() == dir) {
+                roots.push(PathBuf::from(dir));
+            }
+        }
+    }
+    // 非默认安装位置（盘符扫描 / 环境覆盖 / 缓存）全部纳入版本探测。
+    for r in crate::modules::process::workbuddy_install_roots_for(region) {
+        if !roots.iter().any(|x| x == &r) {
+            roots.push(r);
         }
     }
     // 已探测到的客户端可执行文件：`versions\<ver>\WorkBuddy-app.exe` 或根目录启动器。
@@ -301,6 +372,9 @@ fn installed_app_version_windows(region: Region) -> Option<(String, String)> {
     }
     let mut best: Option<((u64, u64, u64), String, PathBuf)> = None;
     for root in roots {
+        if !dir_matches_region(&root, region) {
+            continue;
+        }
         let mut candidates: Vec<(String, PathBuf)> = Vec::new();
         // 根本身若是版本目录（含 resources/install-manifest.json）或显式指定的版本目录。
         if let Some(version) = read_install_manifest_version(&root) {
@@ -338,11 +412,13 @@ fn installed_app_version_windows(region: Region) -> Option<(String, String)> {
 /// `resources/install-manifest.json` 的 `appVersion` 或 `versions/<ver>` 目录名。
 /// 其余平台返回 None。
 pub fn installed_app_version(region: Region) -> Option<(String, String)> {
-    if let Ok(dir) = std::env::var(ENV_INSTALL_DIR) {
-        let dir = dir.trim();
-        if !dir.is_empty() && valid_app_version(dir) {
-            // 允许直接把版本号写进环境变量（排障 / 测试）。
-            return Some((dir.to_string(), String::new()));
+    for var in crate::modules::process::env_install_dir_vars(region) {
+        if let Ok(dir) = std::env::var(var) {
+            let dir = dir.trim();
+            if !dir.is_empty() && valid_app_version(dir) {
+                // 允许直接把版本号写进环境变量（排障 / 测试）。
+                return Some((dir.to_string(), String::new()));
+            }
         }
     }
     #[cfg(test)]

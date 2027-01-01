@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux-2ea043" />
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
   <a href="./LICENSE"><img alt="许可" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-PolyForm%20Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -22,6 +22,11 @@
 </p>
 
 一个**本地运行**的多账号工作台：把 **WorkBuddy / CodeBuddy / TraeWork / Qoder** 四条产品线、**6 个作用域**的账号收在一处——扫码登录、一键切号、签到与积分、用量统计、会话副本同步，并把模型额度以 OpenAI / Anthropic 兼容接口开放给本机其它 AI 工具。所有数据只放在你自己的机器上。
+
+> **二次修改版声明**
+>
+> 本仓库是 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) 的**二次修改版（fork）**，在原项目基础上修复了多账号登录态、Trae 请求、限流冷却与界面实时性等问题，并合并了本机客户端发现、请求差异对比代理等增强（详见下方 [二次修改版增强](#二次修改版增强)）。原项目设计、代码与文档版权归原作者所有；本仓库与原作者不存在隶属、合作或背书关系，仍按原许可（PolyForm Noncommercial 1.0.0）仅限个人非商业使用。
+
 
 |  |  |
 | --- | --- |
@@ -37,6 +42,20 @@
 > 许可为 **PolyForm Noncommercial 1.0.0**：**仅允许个人非商业使用，禁止任何形式的商业使用**（含企业内部商业项目、SaaS / 托管服务、售卖与捆绑分发）。商业使用须事先取得作者书面授权。
 
 > ⚠️ **非官方 · 非商业**：与 WorkBuddy、CodeBuddy、TraeWork、Qoder 及其权利人不存在隶属、授权、赞助或背书关系；**不得商用**。它会读写本机客户端的认证数据、按你的配置自动发起请求，并可通过本地端口转发额度。使用前请读完 **[免责声明](docs/policies/DISCLAIMER.md)**。
+
+## 二次修改版增强
+
+本二次修改版在原项目功能之上新增 / 修复（详细说明与测试点见 [docs/FORK-NOTES.md](docs/FORK-NOTES.md)）：
+
+- **WorkBuddy 登录态稳定（国内 + 国际）**：OAuth 登录 / 刷新 / 签到对齐官方客户端 —— CN 登录域改为 `www.workbuddy.cn`，Global `platform=workbuddy-ai`；补齐图灵 `X-Device-Token`（原生 SDK 子进程桥接，支持独立运行时目录）、`X-Auth-Refresh-Source: plugin`、官方 UA 与版本探测（CN 5.14.2 / Global 5.13.4）。
+- **客户端非默认安装位置发现**：环境变量 `BUDDY_SWITCH_WORKBUDDY_CN_DIR` / `BUDDY_SWITCH_WORKBUDDY_AI_DIR`、注册表 / 缓存、各盘符自定义目录（如 `D:\WorkBuddyAI`）与 `versions/<ver>` 版本化主程序均可识别；也支持把 `turing-sdk` + `node.exe` 放入程序目录 `runtime/` 作为无官方客户端时的备用运行时。
+- **Trae 请求修复**：CN 优先直连 `agent/v3/create_agent_task`（`api5-normal.mchost.guru`），出站头 / 版本 / 设备画像对齐官方 3.4.46 实抓；`4023 model config not found` 不再误判为 429 限流。
+- **限流冷却对标上游解除时间**：CN `6023` / Global `6004` 等返回的 `resetAt` 与文案解除时刻直接作为模型冷却截止，界面倒计时真实走秒。
+- **模型探测只显示真实模型编号**：矩阵表头、模型选择、提示与 CSV 导出均使用具体模型编号（不再混入友好名称）。
+- **界面数据实时刷新**：账号池状态 15s 轮询 + 窗口聚焦刷新；限流台账 30s 静默轮询；冷却徽标按秒刷新。
+- **删除真正生效**：WorkBuddy / Trae / Qoder 回收站清空、网关请求日志与运行时日志清理失败会如实报错，不再出现「提示删除成功但实际没删」。
+- **请求差异对比代理**：`scripts/request-diff-proxy/` 提供本地 MITM 代理与逐字段 diff 工具，用于对比官方客户端与网关出站请求（仅用于本机排障）。
+
 
 ## 界面预览
 
@@ -187,7 +206,7 @@ flowchart TB
 
 | 形态 | 获取方式 | 说明 |
 | --- | --- | --- |
-| **桌面 App** | [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) 下载安装包 | Tauri 打包，推荐日常使用 |
+| **桌面 App** | [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) 下载安装包 | Tauri 打包，推荐日常使用 |
 | **webui** | [Releases 的 CLI 裸二进制](docs/guides/LINUX-WEBUI-FALLBACK.md)或从源码构建（见下） | 与桌面 App 同一份前端产物，走本地 HTTP 通道 |
 | **Docker** | 拉预构建镜像 `ghcr.io/nextagentx/buddy-switch`（amd64 / arm64） | 容器内是 **headless 服务端**（webui + API 网关），**不是**桌面切换器；见 [Docker 部署](docs/guides/DOCKER.md) |
 | **在线演示** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | 只读演示，账号与用量均为虚构数据 |
@@ -427,7 +446,7 @@ npm/                     # npm 包（尚未发布）
 
 | 你可以做的事 | 起点 |
 | --- | --- |
-| 🐞 **报 Bug**（附版本 + 日志截图） | [新建 Issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
+| 🐞 **报 Bug**（附版本 + 日志截图） | [新建 Issue](https://github.com/cadmin1/qoder-trae-workbuddy-switch/issues/new) |
 | 🧩 **接新平台**（Galaxy / 其它 IDE） | 平台差异只在 `src/lib/platforms/registry.ts` 与 core 的 `product.rs` 各声明一次，页面组件不用改 |
 | 🌍 **修翻译 / 补语言** | 界面文案在 `src/locales/domains/*.zh.ts` ↔ `*.en.ts` 一一对应；README 中英两版也欢迎校订 |
 | 📸 **更新截图** | `scripts/gen-readme-shots.mjs` 一条命令重拍全部浅/深色图（见文件头注释） |
@@ -442,28 +461,11 @@ npm/                     # npm 包（尚未发布）
 
 以上项目各自遵循其自身许可；本项目为独立实现，与它们不存在隶属、合作或背书关系，相关名称与商标归各自权利人所有。
 
-## 相关项目
+## 上游项目
 
-- **[NextAgentX/omni-game-studio-codex](https://github.com/NextAgentX/omni-game-studio-codex)** — 面向 Codex 的**游戏开发工作室插件**：20 个技能覆盖策划、引擎工程（Cocos / Unity / Godot / Unreal）、美术与音频生产、QA 与发布，另有一条软著申报流水线；配 G1–G5 里程碑与文档门禁，让 Codex 交出「可运行的构建」而不是只有纸面计划。
+- **[NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch)** — 本项目所基于的原版 Buddy Switch。功能设计、界面与原始文档均来自该项目；本仓库是在其之上的二次修改版。
 
-以上为生态内独立项目，与本项目不存在隶属、合作或背书关系，其许可与使用条件以该项目自身为准。
-
-## 支持这个项目
-
-Buddy Switch 免费、开源，且仅授权个人非商业使用。如果它每天帮你省下几分钟，可以扫码请作者喝杯饮料：
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/donate-wechat.png" alt="微信支付收款码" width="220" /><br /><sub>微信支付</sub></td>
-    <td align="center"><img src="docs/images/donate-alipay.jpg" alt="支付宝收款码" width="220" /><br /><sub>支付宝</sub></td>
-  </tr>
-</table>
-
-也可以走 **[爱发电](https://ifdian.net/a/NextAgentX)**。
-
-不想花钱也完全没问题：**给项目点个 Star** 同样有用——它是作者继续维护下去最大的动力。
-
-> **打赏与功能无关**：所有功能对所有人一致，打赏**不解锁、不影响、也不改变**任何功能或授权。它属自愿赠与，不构成购买、订阅、付费服务、商业授权或技术支持承诺，亦不构成任何对价关系；不因打赏获得优先响应、定制开发或任何额外权益。软件许可与使用条件仍完全以 [LICENSE](./LICENSE) 为准，见[许可](#许可)一节。
+以上为独立开源项目，与本二次修改版不存在隶属、合作或背书关系；其许可与使用条件以原项目为准。
 
 ## 免责声明
 
@@ -475,17 +477,5 @@ Buddy Switch 免费、开源，且仅授权个人非商业使用。如果它每�
 
 - 条款全文：[LICENSE](./LICENSE)
 - 白话说明与常见问题：[docs/policies/LICENSING.md](docs/policies/LICENSING.md)（[English](docs/policies/LICENSING.en.md)）
-- 商业授权请通过本仓库 Issues 联系作者。
-- **捐赠与授权无关**：赞助属自愿赠与，不构成付费购买、商业授权或任何服务承诺。
-- 本项目为**个人项目**，不提供商业支持、SLA 或维护承诺；Issue 与 PR 会尽力回应，但不保证时限。
-
-## Star 趋势
-
-<a href="https://www.star-history.com/?repos=NextAgentX%2Fqoder-trae-workbuddy-switch&type=date&legend=top-left">
-
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&legend=top-left" />
- </picture>
-</a>
+- 商业授权请通过[上游仓库 Issues](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues) 联系原作者。
+- 本二次修改版本按「原样」提供，不承诺商业支持、SLA 或维护时限；原项目版权归原作者所有。

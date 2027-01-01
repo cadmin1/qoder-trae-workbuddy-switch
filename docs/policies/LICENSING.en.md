@@ -28,7 +28,7 @@ This is the author's **personal, self-use and learning project**: reading, forki
 - Bundling it into a commercial product
 - Use in for-profit business activities (**including internal commercial projects**)
 
-For commercial licensing, contact the author via the [main repository's Issues](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues). **Donations are unrelated to licensing**: they are voluntary gifts, not a purchase, a commercial licence or any obligation to provide service.
+For commercial licensing, contact the author via the [main repository's Issues](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues). 
 
 ## FAQ
 

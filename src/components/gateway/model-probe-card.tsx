@@ -428,7 +428,6 @@ export function ModelProbeCard({
   function onExportCsv() {
     const rows: string[][] = [[
       t("shared.gateway.probe.csv.account"),
-      t("shared.gateway.probe.csv.model"),
       t("shared.gateway.probe.csv.modelId"),
       t("shared.gateway.probe.csv.state"),
       t("shared.gateway.probe.csv.source"),
@@ -448,7 +447,7 @@ export function ModelProbeCard({
           s.kind === "probed"
             ? displayText(probedMap[a.uid][m.id].reason) ?? reason(s.state)
             : reason(s.state);
-        rows.push([a.name, m.name, m.id, label(s.state), src, note]);
+        rows.push([a.name, m.id, label(s.state), src, note]);
       }
     const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
     downloadCsv(`model-probe-${region}.csv`, csv);
@@ -609,7 +608,7 @@ function SetupBody(props: {
       />
       <PickGrid
         empty={t("shared.gateway.probe.noModels")}
-        items={models.map((m) => ({ key: m.id, label: m.id !== m.name ? `${m.name} · ${m.id}` : m.name }))}
+        items={models.map((m) => ({ key: m.id, label: m.id }))}
         selected={modelsSel}
         onToggle={props.onToggleModel}
       />
@@ -835,7 +834,6 @@ function DoneBody(props: {
    * ⚠️ 不绕过归一：记录的 `nickname` 也是展示字段，可能是脏值（issue #2 白屏防线）。
    */
   const adoptedAccountName = useMemo(() => new Map(accounts.map((a) => [a.uid, a.name])), [accounts]);
-  const adoptedModelName = useMemo(() => new Map(models.map((m) => [m.id, m.name])), [models]);
   /** 排序口径（**默认「按限流账号数」降序**；§5.3）。 */
   const [sortBy, setSortBy] = useState<ProbeSortKey>("throttle");
 
@@ -907,7 +905,7 @@ function DoneBody(props: {
                 const added = rec.action === "added";
                 // 账号 / 模型名走本卡归一轴；拿不到再回落记录字段、最后回落 id。
                 const account = adoptedAccountName.get(rec.uid) || displayText(rec.nickname) || rec.uid;
-                const model = adoptedModelName.get(rec.model) || displayText(rec.model) || rec.model;
+                const model = displayText(rec.model) || rec.model;
                 return (
                   <li
                     key={`${rec.uid}|${rec.model}|${rec.action}|${i}`}
@@ -1022,12 +1020,9 @@ function DoneBody(props: {
                   <th
                     key={m.id}
                     className="max-w-32 px-1.5 py-0.5 text-center font-normal text-muted-foreground"
-                    title={m.id !== m.name ? `${m.name}（${m.id}）` : m.name}
+                    title={m.id}
                   >
-                    <div className="truncate">{m.name}</div>
-                    {m.id !== m.name ? (
-                      <div className="truncate font-mono text-[10px] text-muted-foreground/80">{m.id}</div>
-                    ) : null}
+                    <div className="truncate font-mono">{m.id}</div>
                   </th>
                 ))}
                 <th className="px-2 py-0.5 text-right font-normal text-muted-foreground">
@@ -1060,7 +1055,7 @@ function DoneBody(props: {
                       const reasonText = cell ? displayText(cell.reason) ?? "" : "";
                       const title = t("shared.gateway.probe.cellTitle", {
                         account: a.name,
-                        model: m.id !== m.name ? `${m.name}（${m.id}）` : m.name,
+                        model: m.id,
                         state: props.label(s.state),
                         source: src,
                         reason: cell ? reasonText || props.reason(s.state) : props.reason(s.state),

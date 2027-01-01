@@ -220,89 +220,211 @@ fn parse_product_config(text: &str) -> Option<TuringProductConfig> {
     })
 }
 
-fn locate_client_materials(region: Region) -> Option<(PathBuf, PathBuf, TuringProductConfig)> {
+/// 独立运行时（可选，不依赖官方客户端）：
+/// - 把官方 `native/turing-sdk`（`index.cjs` + `build/Release/turing_sdk.node` +
+///   `TuringShieldSDK.dll`）复制到本程序目录的 `runtime/turing-sdk/`；
+/// - 把任意 Node.js 运行时（`node.exe`）放到 `runtime/node.exe`（或 PATH 中）；
+/// 程序会优先使用这套运行时生成 `X-Device-Token`，无需安装官方客户端。
+/// 也可用环境变量 `BUDDY_SWITCH_TURING_ADDON_DIR` / `BUDDY_SWITCH_TURING_NODE_EXE`
+/// 显式指定。
+const ENV_TURING_ADDON_DIR: &str = "BUDDY_SWITCH_TURING_ADDON_DIR";
+/// 独立运行时的 Node 可执行文件覆盖（默认查找 `runtime/node.exe` 与 PATH）。
+const ENV_TURING_NODE_EXE: &str = "BUDDY_SWITCH_TURING_NODE_EXE";
+/// 官方产品配置里的图灵渠道号（从已安装客户端的 `cli/product.json` 实测）。
+const TURING_CHANNEL_CN: u32 = 109144;
+/// 国际版渠道号（`D:\WorkBuddyAI\...\cli\product.json` 实测）。
+const TURING_CHANNEL_GLOBAL: u32 = 400111;
+
+fn default_turing_config(region: Region) -> TuringProductConfig {
+    let (channel_id, product_name, product_version) = match region {
+        Region::Cn => (
+            TURING_CHANNEL_CN,
+            "WorkBuddy",
+            crate::modules::identity::CN_FALLBACK_CLIENT_VERSION,
+        ),
+        Region::Global => (
+            TURING_CHANNEL_GLOBAL,
+            "workbuddy-ai",
+            crate::modules::identity::GLOBAL_FALLBACK_CLIENT_VERSION,
+        ),
+    };
+    TuringProductConfig {
+        channel_id,
+        product_name: product_name.to_string(),
+        product_version: product_version.to_string(),
+    }
+}
+
+fn runtime_base_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if !dir.as_os_str().is_empty() {
+                dirs.push(dir.to_path_buf());
+            }
+        }
+    }
+    let store = crate::modules::config::store_dir();
+    if !dirs.iter().any(|d| d == &store) {
+        dirs.push(store);
+    }
+    dirs
+}
+
+/// 查找独立的图灵运行时（官方客户端未安装时的备用通道）。
+fn locate_standalone_runtime(region: Region) -> Option<(PathBuf, PathBuf, TuringProductConfig)> {
+    let mut addon_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(v) = std::env::var(ENV_TURING_ADDON_DIR) {
+        let raw = v.trim();
+        if !raw.is_empty() {
+            addon_candidates.push(PathBuf::from(raw));
+        }
+    }
+    for base in runtime_base_dirs() {
+        addon_candidates.push(base.join("runtime").join("turing-sdk"));
+        addon_candidates.push(base.join("turing-sdk"));
+    }
+    let addon_dir = addon_candidates
+        .into_iter()
+        .find(|d| d.join("index.cjs").is_file())?;
+
+    let mut node_candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(v) = std::env::var(ENV_TURING_NODE_EXE) {
+        let raw = v.trim();
+        if !raw.is_empty() {
+            node_candidates.push(PathBuf::from(raw));
+        }
+    }
+    for base in runtime_base_dirs() {
+        node_candidates.push(base.join("runtime").join("node.exe"));
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            node_candidates.push(dir.join("node.exe"));
+        }
+    }
+    let runtime_exe = node_candidates.into_iter().find(|p| p.is_file())?;
+    Some((runtime_exe, addon_dir, default_turing_config(region)))
+}
+
+fn preferred_app_exe_names(region: Region) -> &'static [&'static str] {
+    match region {
+        Region::Cn => &["WorkBuddy-app.exe", "CodeBuddy-app.exe"],
+        Region::Global => &[
+            "WorkBuddyAI-app.exe",
+            "WorkBuddy-app.exe",
+            "CodeBuddyAI-app.exe",
+        ],
+    }
+}
+
+fn version_tuple(version: &str) -> (u64, u64, u64) {
+    let mut parts = version.trim().split('.');
+    let major = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+/// 汇总所有可能的 `cli/product.json` 路径：已解析 exe 的祖先目录 +
+/// [`crate::modules::process::workbuddy_install_roots_for`]（环境变量覆盖、
+/// 缓存、标准目录、盘符根扫描）。
+fn product_json_candidates(region: Region) -> Vec<PathBuf> {
+    const REL: &str = "resources/app.asar.unpacked/cli/product.json";
+    let mut roots: Vec<PathBuf> = Vec::new();
     let exe = crate::modules::auth_file::workbuddy_app_path_for(region);
-    let exe_dir = exe.parent()?.to_path_buf();
-    let rel_cfg = PathBuf::from("resources/app.asar.unpacked/cli/product.json");
+    if let Some(parent) = exe.parent() {
+        if !parent.as_os_str().is_empty() {
+            roots.push(parent.to_path_buf());
+        }
+        let version_like = parent
+            .file_name()
+            .map(|n| {
+                n.to_string_lossy()
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit())
+            })
+            .unwrap_or(false);
+        if version_like {
+            if let Some(root) = parent.parent() {
+                roots.push(root.to_path_buf());
+            }
+        }
+    }
+    for r in crate::modules::process::workbuddy_install_roots_for(region) {
+        roots.push(r);
+    }
 
     let mut candidates: Vec<PathBuf> = Vec::new();
-    // 1) exe 本身就在版本目录（versions/<ver>/WorkBuddy-app.exe）
-    let direct = exe_dir.join(&rel_cfg);
-    if direct.is_file() {
-        candidates.push(direct);
-    }
-    // 2) exe 在根启动器（.../WorkBuddy/WorkBuddy.exe）⇒ 扫 .../WorkBuddy/versions/*
-    candidates.extend(scan_versions_for_product_json(&exe_dir));
-    // 3) exe 在 versions/<ver>，但也顺带扫其父级（install root）versions/* 兜底
-    if let Some(parent) = exe_dir.parent() {
-        candidates.extend(scan_versions_for_product_json(parent));
-    }
-    // 4) 环境变量显式指定的安装目录
-    if let Ok(dir) = std::env::var("BUDDY_SWITCH_WORKBUDDY_INSTALL_DIR") {
-        let base = PathBuf::from(dir.trim());
-        let direct_env = base.join(&rel_cfg);
-        if direct_env.is_file() {
-            candidates.insert(0, direct_env);
+    for root in roots {
+        let direct = root.join(REL);
+        if direct.is_file() && !candidates.iter().any(|x| x == &direct) {
+            candidates.push(direct);
         }
-        candidates.extend(scan_versions_for_product_json(&base));
+        if let Ok(rd) = std::fs::read_dir(root.join("versions")) {
+            for entry in rd.flatten() {
+                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                if !is_dir {
+                    continue;
+                }
+                let p = entry.path().join(REL);
+                if p.is_file() && !candidates.iter().any(|x| x == &p) {
+                    candidates.push(p);
+                }
+            }
+        }
     }
+    candidates
+}
 
-    let cfg_path = candidates.into_iter().next()?;
-    let text = std::fs::read_to_string(&cfg_path).ok()?;
-    let mut cfg = parse_product_config(&text)?;
+fn locate_client_materials(region: Region) -> Option<(PathBuf, PathBuf, TuringProductConfig)> {
+    let candidates = product_json_candidates(region);
+    let mut best: Option<((u64, u64, u64), PathBuf, TuringProductConfig)> = None;
+    for path in candidates {
+        let Some(text) = std::fs::read_to_string(&path).ok() else {
+            continue;
+        };
+        // 国内版与国际版可同时安装：按 product.json 的 region 字段过滤，避免
+        // Global 误选 CN 的配置（或反之）导致 channelId / 版本错配。
+        if let Some(detected) = crate::modules::identity::detect_product_region(&text) {
+            if detected != region {
+                continue;
+            }
+        }
+        let Some(mut cfg) = parse_product_config(&text) else {
+            continue;
+        };
+        if cfg.product_version.is_empty() {
+            if let Some(version_dir) = path.ancestors().nth(4) {
+                cfg.product_version = version_dir
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+            }
+        }
+        let tuple = version_tuple(&cfg.product_version);
+        if best
+            .as_ref()
+            .map(|(cur, _, _)| tuple > *cur)
+            .unwrap_or(true)
+        {
+            best = Some((tuple, path, cfg));
+        }
+    }
+    let (_, cfg_path, cfg) = best?;
 
     let unpacked_root = cfg_path.parent()?.parent()?.to_path_buf(); // app.asar.unpacked
-    let version_dir = unpacked_root
-        .parent() // resources
-        .and_then(|p| p.parent()) // versions/<ver>
-        .map(PathBuf::from)?;
-    if cfg.product_version.is_empty() {
-        cfg.product_version = version_dir
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "5.14.2".to_string());
-    }
     let addon_dir = unpacked_root.join("native").join("turing-sdk");
-    let preferred_exe = if region == Region::Global {
-        "WorkBuddyAI-app.exe"
-    } else {
-        "WorkBuddy-app.exe"
-    };
-    let version_exe = version_dir.join(preferred_exe);
-    // 必须用版本目录内的真实 Electron 主程序（WorkBuddy-app.exe）；根目录启动器 WorkBuddy.exe
-    // 是壳程序，ELECTRON_RUN_AS_NODE 模式下不会按 Node 脚本执行。
-    let app_exe = if version_exe.is_file() {
-        version_exe
-    } else if exe.is_file() && exe.file_name().map(|n| n.to_string_lossy().contains("app")).unwrap_or(false) {
-        exe
-    } else {
-        return None;
-    };
     if !addon_dir.join("index.cjs").is_file() {
         return None;
     }
+    let version_dir = unpacked_root.parent()?.parent()?.to_path_buf();
+    let app_exe = preferred_app_exe_names(region)
+        .iter()
+        .map(|name| version_dir.join(name))
+        .find(|p| p.is_file())?;
     Some((app_exe, addon_dir, cfg))
-}
-
-fn scan_versions_for_product_json(install_root: &std::path::Path) -> Vec<PathBuf> {
-    let mut found: Vec<(u64, PathBuf)> = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(install_root.join("versions")) {
-        for e in rd.flatten() {
-            let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name.to_ascii_lowercase().contains("stub") {
-                continue;
-            }
-            let p = e.path().join("resources/app.asar.unpacked/cli/product.json");
-            if !p.is_file() {
-                continue;
-            }
-            let mut nums = name.split('.').filter_map(|x| x.parse::<u64>().ok());
-            let score = (nums.next().unwrap_or(0) << 32) + (nums.next().unwrap_or(0) << 16) + nums.next().unwrap_or(0);
-            found.push((score, p));
-        }
-    }
-    found.sort_by(|a, b| b.0.cmp(&a.0));
-    found.into_iter().map(|(_, p)| p).collect()
 }
 
 fn helper_js_path() -> PathBuf {
@@ -338,8 +460,13 @@ fn fetch_token_sync(region: Region) -> Option<String> {
     if cfg!(not(target_os = "windows")) {
         return None;
     }
-    let Some((app_exe, addon_dir, cfg)) = locate_client_materials(region) else {
-        eprintln!("[turing] locate_client_materials failed for {region:?}");
+    let Some((app_exe, addon_dir, cfg)) =
+        locate_standalone_runtime(region).or_else(|| locate_client_materials(region))
+    else {
+        eprintln!(
+            "[turing] 未找到可用运行时（{region:?}）：可安装官方客户端（支持非默认目录，或设置 BUDDY_SWITCH_WORKBUDDY_CN_DIR / BUDDY_SWITCH_WORKBUDDY_AI_DIR），\
+             或将 turing-sdk 与 node.exe 放入程序目录的 runtime/ 下"
+        );
         return None;
     };
     let helper = helper_js_path();
@@ -450,5 +577,17 @@ mod tests {
     #[test]
     fn non_installed_cache_read_returns_none_without_side_effects() {
         assert!(cached_device_token(Region::Global).is_none());
+    }
+
+    #[test]
+    fn standalone_defaults_match_official_product_configs() {
+        let cn = default_turing_config(Region::Cn);
+        assert_eq!(cn.channel_id, 109144);
+        assert_eq!(cn.product_name, "WorkBuddy");
+        assert_eq!(cn.product_version, "5.14.2");
+        let global = default_turing_config(Region::Global);
+        assert_eq!(global.channel_id, 400111);
+        assert_eq!(global.product_name, "workbuddy-ai");
+        assert_eq!(global.product_version, "5.13.4");
     }
 }

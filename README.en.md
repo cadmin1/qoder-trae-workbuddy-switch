@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-2ea043" />
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=Latest" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=Latest" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-PolyForm_Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -24,6 +24,11 @@
 # Buddy Switch
 
 A **local-first** multi-account workbench: it gathers accounts from four product lines — **WorkBuddy / CodeBuddy / TraeWork / Qoder** — and **6 scopes** into one place. QR / device-code sign-in, one-click login-state switching, check-in and credits, usage analytics, session-replica syncing — plus exposing your model quota to other local AI tools through OpenAI / Anthropic compatible endpoints.
+
+> **Modified fork notice**
+>
+> This repository is a **modified fork** of [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch). On top of the original project it fixes multi-account login-state stability, Trae requests, rate-limit cooldown alignment and UI real-time refresh, and adds custom-install client discovery plus a request-diff proxy (see *Fork enhancements* below). Original design, code and documentation remain the property of their original author; this fork is not affiliated with or endorsed by the upstream author, and remains under the original PolyForm Noncommercial 1.0.0 licence (personal noncommercial use only).
+
 
 |  |  |
 | --- | --- |
@@ -39,6 +44,20 @@ A **local-first** multi-account workbench: it gathers accounts from four product
 > Licensed under **PolyForm Noncommercial 1.0.0**: **personal, noncommercial use only — any commercial use is prohibited** (including internal commercial projects, SaaS / hosted services, resale and bundled distribution). Commercial use requires prior written permission from the author.
 
 > ⚠️ **Unofficial · Noncommercial**: not affiliated with, authorized, sponsored or endorsed by WorkBuddy, CodeBuddy, TraeWork, Qoder or their rights holders; **commercial use is not permitted**. It reads and writes local clients' authentication data, sends automated requests on the schedule you configure, and can forward your quota through a local port. Read the **[Disclaimer](docs/policies/DISCLAIMER.en.md)** before use.
+
+## Fork enhancements
+
+Built on top of the original project:
+
+- **WorkBuddy login-state stability (CN + Global)**: OAuth login / token refresh / check-in align with the official client — CN login domain `www.workbuddy.cn`, Global `platform=workbuddy-ai`, Turing `X-Device-Token` (native SDK bridge, optional standalone runtime folder), `X-Auth-Refresh-Source: plugin`, official UA and version detection (CN 5.14.2 / Global 5.13.4).
+- **Non-default client install discovery**: environment overrides `BUDDY_SWITCH_WORKBUDDY_CN_DIR` / `BUDDY_SWITCH_WORKBUDDY_AI_DIR`, registry / cache, custom directories on any drive (e.g. `D:\WorkBuddyAI`) and `versions/<ver>` main executables are all detected. An optional `runtime/turing-sdk` + `runtime/node.exe` folder next to the app provides a fallback runtime when no official client is installed.
+- **Trae request fixes**: CN prefers `agent/v3/create_agent_task` on `api5-normal.mchost.guru`; headers, version and device profile match official 3.4.46 traffic; `4023 model config not found` is no longer misclassified as 429 rate limiting.
+- **Rate-limit cooldown tracks upstream reset time**: `resetAt` / textual reset time from CN `6023` / Global `6004` becomes the model-level cooldown deadline, with a live countdown in the UI.
+- **Model probe shows real model IDs only**: matrix headers, model picker, tooltips and CSV export display the concrete model ID.
+- **Real-time UI data**: account-pool status polls every 15s and refreshes on focus; rate-limit ledger polls silently every 30s; cooldown badges tick every second.
+- **Deletes that really delete**: trash clearing for WorkBuddy / Trae / Qoder, gateway request logs and runtime logs now report failures instead of claiming success.
+- **Request diff proxy**: `scripts/request-diff-proxy/` provides a local MITM proxy and field-by-field diff tool for comparing official-client and gateway traffic (local troubleshooting only).
+
 
 ## Screenshots
 
@@ -189,7 +208,7 @@ flowchart TB
 
 | Form | How to get it | Notes |
 | --- | --- | --- |
-| **Desktop app** | Download from [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; recommended for daily use |
+| **Desktop app** | Download from [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; recommended for daily use |
 | **webui** | [CLI binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP |
 | **Docker** | Pull the prebuilt image `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
 | **Online demo** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | Read-only demo; accounts and usage are fictional |
@@ -429,7 +448,7 @@ The full index lives in [docs/README.md](docs/README.md) — split by lifecycle:
 
 | | |
 | --- | --- |
-| 🐞 **Report a bug** | Include the version and a screenshot of the log: [open an issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
+| 🐞 **Report a bug** | Include the version and a screenshot of the log: [open an issue](https://github.com/cadmin1/qoder-trae-workbuddy-switch/issues/new) |
 | 🧩 **Add a platform** | Platform differences are declared once in `src/lib/platforms/registry.ts` and `product.rs`; page components stay untouched. |
 | 🌍 **Fix translations** | UI copy lives in `src/locales/domains/*.zh.ts` ↔ `*.en.ts`; corrections to the eight READMEs are welcome too. |
 | 📸 **Refresh screenshots** | One command re-shoots every light/dark image — see the header of `scripts/gen-readme-shots.mjs`. |
@@ -444,28 +463,11 @@ Full guide (what to work on, PR checklist, code conventions): **[CONTRIBUTING.en
 
 Each project follows its own license. This project is an independent implementation with no affiliation, partnership or endorsement relationship with them; all names and trademarks belong to their respective owners.
 
-## Related projects
+## Upstream project
 
-- **[NextAgentX/omni-game-studio-codex](https://github.com/NextAgentX/omni-game-studio-codex)** — a **game-development studio plugin for Codex**: 20 skills covering design, engine engineering (Cocos / Unity / Godot / Unreal), art and audio production, QA and release, plus a software-copyright filing pipeline; G1–G5 milestones and document gates push Codex towards a runnable build rather than a paper plan.
+- **[NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch)** — the original Buddy Switch project this fork is based on. Feature design, UI and original documentation come from that project.
 
-These are independent projects in the same ecosystem. There is no affiliation, partnership or endorsement relationship, and each follows its own license.
-
-## Support this project
-
-Buddy Switch is free, open source, and licensed for noncommercial use only. If it saves you a few minutes a day, you can buy the author a drink:
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/donate-wechat.png" alt="WeChat Pay QR code" width="220" /><br /><sub>WeChat Pay</sub></td>
-    <td align="center"><img src="docs/images/donate-alipay.jpg" alt="Alipay QR code" width="220" /><br /><sub>Alipay</sub></td>
-  </tr>
-</table>
-
-Or support via **[Afdian](https://ifdian.net/a/NextAgentX)**.
-
-No money needed either: **starring the repo** helps just as much — it is the main reason this project keeps getting maintained.
-
-> **Donations are unrelated to functionality**: every feature is the same for everyone, and donating **does not unlock, affect or change** any feature or licence. Donations are voluntary gifts: not a purchase, subscription, paid service, commercial licence or support commitment, and they create no consideration of any kind; donating buys no priority response, custom development or extra entitlement. Licensing and terms of use remain governed solely by [LICENSE](./LICENSE) — see [License](#license).
+These are independent open-source projects; this fork has no affiliation, partnership or endorsement relationship with them and their licences govern their own use.
 
 ## Disclaimer
 
@@ -477,17 +479,5 @@ Full text in **[docs/policies/DISCLAIMER.en.md](docs/policies/DISCLAIMER.en.md)*
 
 - Full text: [LICENSE](./LICENSE)
 - Plain-language summary and FAQ: [docs/policies/LICENSING.en.md](docs/policies/LICENSING.en.md) ([简体中文](docs/policies/LICENSING.md))
-- For commercial licensing, contact the author via this repository's Issues.
-- **Donations are unrelated to licensing**: they are voluntary gifts, not a purchase, a commercial licence, or any promise of service.
-- This is a **personal project**: no commercial support, no SLA, no maintenance commitment. Issues and PRs get a best-effort response, without any guaranteed turnaround.
-
-## Star history
-
-<a href="https://www.star-history.com/?repos=NextAgentX%2Fqoder-trae-workbuddy-switch&type=date&legend=top-left">
-
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&theme=dark&legend=top-left" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&legend=top-left" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=NextAgentX/qoder-trae-workbuddy-switch&type=date&legend=top-left" />
- </picture>
-</a>
+- For commercial licensing, contact the original author via the [upstream repository Issues](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues).
+- This modified fork is provided **as is**, with no commercial support, SLA or maintenance commitment. Original copyright belongs to the upstream author.

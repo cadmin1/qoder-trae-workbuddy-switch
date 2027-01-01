@@ -11,12 +11,18 @@ fn main() {
     for region in [Region::Cn, Region::Global] {
         let exe = workbuddy_app_path_for(region);
         let ident = resolve_chat_identity(region);
+        let roots = buddy_switch_core::modules::process::workbuddy_install_roots_for(region);
         println!(
             "[{region:?}] exe={} exists={} | identity={} cli={:?}",
             exe.display(),
             exe.is_file(),
             ident.client_version,
             ident.cli_version
+        );
+        println!(
+            "[{region:?}] install_roots({})={:?}",
+            roots.len(),
+            roots
         );
         let t0 = std::time::Instant::now();
         let ok = turing::prewarm(region);

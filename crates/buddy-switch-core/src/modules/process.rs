@@ -71,7 +71,15 @@ pub fn region_app_stems(region: Region) -> &'static [&'static str] {
 pub(crate) fn region_image_stems(region: Region) -> &'static [&'static str] {
     match region {
         Region::Cn => &["WorkBuddy", "WorkBuddy-app", "CodeBuddy"],
-        Region::Global => &["WorkBuddyAI", "CodeBuddyAI", "WorkBuddy AI", "CodeBuddy AI"],
+        // 国际版实测同样存在版本化目录（`versions\<ver>\WorkBuddyAI-app.exe`），
+        // 之前漏了它会导致：运行检测漏认正在跑的进程、探针校验拒绝该路径。
+        Region::Global => &[
+            "WorkBuddyAI",
+            "WorkBuddyAI-app",
+            "CodeBuddyAI",
+            "WorkBuddy AI",
+            "CodeBuddy AI",
+        ],
     }
 }
 
@@ -318,6 +326,233 @@ fn install_dir_names(region: Region) -> &'static [&'static str] {
             "WorkBuddyAI",
             "CodeBuddyAI",
         ],
+    }
+}
+
+/// 环境变量：显式指定客户端安装根目录（用于非默认安装位置 / 便携版）。
+///
+/// 优先级最高，可指向安装根（含 `versions/`）或直接的版本目录。
+/// 旧变量 `BUDDY_SWITCH_WORKBUDDY_INSTALL_DIR` 仍兼容（两个区域都认）。
+pub const ENV_CN_INSTALL_DIR: &str = "BUDDY_SWITCH_WORKBUDDY_CN_DIR";
+/// 国际版客户端安装根覆盖（见 [`ENV_CN_INSTALL_DIR`]）。
+pub const ENV_GLOBAL_INSTALL_DIR: &str = "BUDDY_SWITCH_WORKBUDDY_AI_DIR";
+/// 兼容旧变量名（identity/turing 早期版本使用）。
+pub const ENV_INSTALL_DIR_LEGACY: &str = "BUDDY_SWITCH_WORKBUDDY_INSTALL_DIR";
+
+/// 该 region 读取的环境变量候选（按优先级）。
+pub(crate) fn env_install_dir_vars(region: Region) -> &'static [&'static str] {
+    match region {
+        Region::Cn => &[
+            ENV_CN_INSTALL_DIR,
+            ENV_INSTALL_DIR_LEGACY,
+        ],
+        Region::Global => &[
+            ENV_GLOBAL_INSTALL_DIR,
+            ENV_INSTALL_DIR_LEGACY,
+        ],
+    }
+}
+
+/// 读取环境变量里合法的安装目录（不存在/非目录的忽略）。
+fn env_install_roots(region: Region) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for var in env_install_dir_vars(region) {
+        let Ok(raw) = std::env::var(var) else {
+            continue;
+        };
+        let dir = PathBuf::from(raw.trim());
+        if !dir.as_os_str().is_empty() && dir.is_dir() && !roots.iter().any(|r| r == &dir) {
+            roots.push(dir);
+        }
+    }
+    roots
+}
+
+/// 扫描目录（最多两层）中名称匹配安装目录名的文件夹。
+///
+/// 只下探一层且跳过系统大目录，避免全盘递归；用于发现非标准位置
+/// （如 `D:\WorkBuddyAI`、`D:\Apps\WorkBuddy`）。
+fn scan_dir_for_install_names(
+    base: &Path,
+    names: &[&str],
+    max_depth: u8,
+) -> Vec<PathBuf> {
+    const SKIP: &[&str] = &[
+        "Windows",
+        "Windows.old",
+        "Users",
+        "ProgramData",
+        "System Volume Information",
+        "$Recycle.Bin",
+        "PerfLogs",
+        "Recovery",
+        "Config.Msi",
+        "Documents and Settings",
+        "MSOCache",
+        "OneDriveTemp",
+        "node_modules",
+        "target",
+        ".git",
+    ];
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(base) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            out.push(entry.path());
+            continue;
+        }
+        if max_depth <= 1 || name.starts_with('.') || name.starts_with('$') {
+            continue;
+        }
+        if SKIP.iter().any(|s| s.eq_ignore_ascii_case(&name)) {
+            continue;
+        }
+        if let Ok(inner) = std::fs::read_dir(entry.path()) {
+            for e2 in inner.flatten() {
+                let is_dir2 = e2.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                if !is_dir2 {
+                    continue;
+                }
+                let name2 = e2.file_name().to_string_lossy().to_string();
+                if names.iter().any(|n| n.eq_ignore_ascii_case(&name2)) {
+                    out.push(e2.path());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// 各盘符根扫描得到的自定义安装根（非默认路径，如 `D:\WorkBuddyAI`）。
+fn drive_custom_install_roots(region: Region, drives: &[char]) -> Vec<PathBuf> {
+    let names = install_dir_names(region);
+    let mut out = Vec::new();
+    for drive in drives {
+        let letter = drive.to_ascii_uppercase();
+        if !letter.is_ascii_alphabetic() {
+            continue;
+        }
+        let root = PathBuf::from(format!("{letter}:\\"));
+        for dir in scan_dir_for_install_names(&root, names, 2) {
+            if !out.iter().any(|x| x == &dir) {
+                out.push(dir);
+            }
+        }
+    }
+    out
+}
+
+/// 由 exe 路径推导安装根 / 版本目录候选。
+fn add_exe_ancestors(exe: &Path, out: &mut Vec<PathBuf>) {
+    let Some(parent) = exe.parent() else {
+        return;
+    };
+    if !parent.as_os_str().is_empty() && !out.iter().any(|x| x == parent) {
+        out.push(parent.to_path_buf());
+    }
+    let version_like = parent
+        .file_name()
+        .map(|n| {
+            n.to_string_lossy()
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit())
+        })
+        .unwrap_or(false);
+    if version_like {
+        if let Some(root) = parent.parent() {
+            if !out.iter().any(|x| x == root) {
+                out.push(root.to_path_buf());
+            }
+        }
+    }
+}
+
+/// 汇总该 region 所有可能的客户端安装根（环境变量覆盖 → 缓存 exe 祖先 →
+/// 标准安装目录 → 各盘符自定义目录扫描）。
+///
+/// 用于定位 `versions/*/resources/app.asar.unpacked/cli/product.json`、
+/// 图灵原生模块、版本号等材料。只返回实际存在的目录。
+pub fn workbuddy_install_roots_for(region: Region) -> Vec<PathBuf> {
+    // 该探测含盘符目录扫描，Chat 头构造路径会频繁调用 —— 生产环境缓存 60 秒，
+    // 测试环境不缓存（用例可能改环境变量 / 临时目录）。
+    #[cfg(not(test))]
+    {
+        let key = match region {
+            Region::Cn => "cn",
+            Region::Global => "global",
+        };
+        if let Ok(guard) = install_roots_cache().lock() {
+            if let Some((at, cached)) = guard.get(key) {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return cached.clone();
+                }
+            }
+        }
+    }
+    let roots = compute_install_roots_uncached(region);
+    #[cfg(not(test))]
+    {
+        let key = match region {
+            Region::Cn => "cn",
+            Region::Global => "global",
+        };
+        if let Ok(mut guard) = install_roots_cache().lock() {
+            guard.insert(key, (Instant::now(), roots.clone()));
+        }
+    }
+    roots
+}
+
+#[cfg(not(test))]
+fn install_roots_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<&'static str, (Instant, Vec<PathBuf>)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<&'static str, (Instant, Vec<PathBuf>)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn compute_install_roots_uncached(region: Region) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for r in env_install_roots(region) {
+        push_unique_root(&mut roots, r);
+    }
+    if let Some(cached) = config::load_workbuddy_exe_cache_for(region) {
+        add_exe_ancestors(&cached, &mut roots);
+    }
+    let local = std::env::var("LOCALAPPDATA").ok();
+    let pf = std::env::var("PROGRAMFILES").ok();
+    let pf86 = std::env::var("PROGRAMFILES(X86)").ok();
+    let user = std::env::var("USERNAME").ok();
+    let drives = existing_windows_drives();
+    for r in install_root_dirs(
+        region,
+        local.as_deref(),
+        pf.as_deref(),
+        pf86.as_deref(),
+        user.as_deref(),
+        &drives,
+    ) {
+        push_unique_root(&mut roots, r);
+    }
+    for r in drive_custom_install_roots(region, &drives) {
+        push_unique_root(&mut roots, r);
+    }
+    roots.retain(|r| r.is_dir());
+    roots
+}
+
+fn push_unique_root(roots: &mut Vec<PathBuf>, p: PathBuf) {
+    if !p.as_os_str().is_empty() && !roots.iter().any(|x| x == &p) {
+        roots.push(p);
     }
 }
 
@@ -1173,14 +1408,41 @@ pub fn windows_workbuddy_exe_path_for(region: Region) -> Option<PathBuf> {
             return Some(p);
         }
     }
+
+    // 非默认位置：环境变量显式指定 / 盘符根目录扫描（如 `D:\WorkBuddyAI`）。
+    let mut custom_roots = env_install_roots(region);
+    custom_roots.extend(drive_custom_install_roots(region, &drives));
+    for root in custom_roots {
+        for stem in region_launch_stems(region) {
+            let p = root.join(format!("{stem}.exe"));
+            if is_existing_workbuddy_exe_for(region, &p) {
+                persist_workbuddy_exe_for(region, &p);
+                return Some(p);
+            }
+        }
+    }
     None
 }
 
-/// 在线扫描各安装根目录下 `versions\<ver>\WorkBuddy-app.exe` 版本化主程序。
+/// 版本目录里的主程序文件名（按区域）。国际版实测为 `WorkBuddyAI-app.exe`。
+fn versioned_app_exe_names(region: Region) -> &'static [&'static str] {
+    match region {
+        Region::Cn => &["WorkBuddy-app.exe", "CodeBuddy-app.exe"],
+        Region::Global => &[
+            "WorkBuddyAI-app.exe",
+            "WorkBuddy-app.exe",
+            "CodeBuddyAI-app.exe",
+        ],
+    }
+}
+
+/// 在线扫描各安装根目录下 `versions\<ver>\<区域主程序>.exe` 版本化主程序。
 ///
 /// 版本号目录名无法离线拼出，故只在解析侧读目录；读不到/目录不存在时返回空。
-fn glob_versions_app_exes(roots: &[PathBuf]) -> Vec<PathBuf> {
-    let mut out = Vec::new();
+/// 版本按版本号降序优先（新版本排在前面）。
+fn glob_versions_app_exes(region: Region, roots: &[PathBuf]) -> Vec<PathBuf> {
+    let names = versioned_app_exe_names(region);
+    let mut found: Vec<(u64, u64, u64, PathBuf)> = Vec::new();
     for root in roots {
         let Ok(versions) = std::fs::read_dir(root.join("versions")) else {
             continue;
@@ -1190,13 +1452,28 @@ fn glob_versions_app_exes(roots: &[PathBuf]) -> Vec<PathBuf> {
             if !is_dir {
                 continue;
             }
-            let candidate = entry.path().join("WorkBuddy-app.exe");
-            if candidate.is_file() && !out.iter().any(|e| e == &candidate) {
-                out.push(candidate);
+            let dir_name = entry.file_name().to_string_lossy().to_string();
+            if dir_name.starts_with('.') {
+                continue;
+            }
+            let mut parts = dir_name.split('.');
+            let ver = (
+                parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+                parts.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0),
+            );
+            for name in names {
+                let candidate = entry.path().join(name);
+                if candidate.is_file()
+                    && !found.iter().any(|(_, _, _, e)| e == &candidate)
+                {
+                    found.push((ver.0, ver.1, ver.2, candidate));
+                }
             }
         }
     }
-    out
+    found.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)));
+    found.into_iter().map(|(_, _, _, p)| p).collect()
 }
 
 /// Windows：at-rest 取钥探针专用 exe 动态查找（与启动目标表分离，issue #289）。
@@ -1247,7 +1524,21 @@ pub fn windows_workbuddy_probe_exe_path_for(region: Region) -> Option<PathBuf> {
         }
     }
 
-    let roots = install_root_dirs(
+    // 非默认位置：环境变量 / 盘符扫描目录直接拼主程序名。
+    let mut custom_roots = env_install_roots(region);
+    custom_roots.extend(drive_custom_install_roots(region, &drives));
+    for root in &custom_roots {
+        for stem in region_probe_stems(region) {
+            let p = root.join(format!("{stem}.exe"));
+            if is_existing_probe_exe_for(region, &p) {
+                persist_workbuddy_exe_for(region, &p);
+                return Some(p);
+            }
+        }
+    }
+
+    // 在线扫描 `versions/*`（标准目录 + 自定义目录 + 环境变量覆盖）。
+    let mut roots = install_root_dirs(
         region,
         local.as_deref(),
         pf.as_deref(),
@@ -1255,7 +1546,15 @@ pub fn windows_workbuddy_probe_exe_path_for(region: Region) -> Option<PathBuf> {
         user.as_deref(),
         &drives,
     );
-    for p in glob_versions_app_exes(&roots) {
+    for r in custom_roots {
+        if !roots.iter().any(|x| x == &r) {
+            roots.push(r);
+        }
+    }
+    if let Some(cached) = config::load_workbuddy_exe_cache_for(region) {
+        add_exe_ancestors(&cached, &mut roots);
+    }
+    for p in glob_versions_app_exes(region, &roots) {
         if is_existing_probe_exe_for(region, &p) {
             persist_workbuddy_exe_for(region, &p);
             return Some(p);
@@ -2490,10 +2789,15 @@ mod tests {
             !cn.contains(&"WorkBuddy-app"),
             "版本化主程序不得作为启动目标: {cn:?}"
         );
-        assert_eq!(
-            region_launch_stems(Region::Global),
-            region_image_stems(Region::Global),
-            "Global 没有版本化改名，两张表应一致"
+        // 国际版实测也有 `versions\<ver>\WorkBuddyAI-app.exe`：映像/探针表包含它，
+        // 但启动目标仍只走安装根启动器，不含版本化主程序。
+        assert!(
+            !region_launch_stems(Region::Global).contains(&"WorkBuddyAI-app"),
+            "版本化主程序不得作为启动目标"
+        );
+        assert!(
+            region_image_stems(Region::Global).contains(&"WorkBuddyAI-app"),
+            "国际版版本化主程序必须在映像表里"
         );
     }
 
@@ -2577,11 +2881,58 @@ mod tests {
         std::fs::create_dir_all(&old).expect("create old version dir");
         std::fs::write(old.join("WorkBuddy.exe"), b"").expect("seed launcher");
 
-        let found = glob_versions_app_exes(&[tmp.clone()]);
+        let found = glob_versions_app_exes(Region::Cn, &[tmp.clone()]);
         assert!(found.iter().any(|p| p == &v513.join("WorkBuddy-app.exe")));
         assert!(!found.iter().any(|p| p == &old.join("WorkBuddy.exe")));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn custom_install_scan_finds_nested_and_root_dirs() {
+        let tmp = std::env::temp_dir().join(format!(
+            "buddy-switch-install-scan-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let root = tmp.join("WorkBuddyAI");
+        let nested = tmp.join("Apps").join("WorkBuddyAI");
+        let irrelevant = tmp.join("Apps").join("Other");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::create_dir_all(&irrelevant).unwrap();
+        let names = ["WorkBuddyAI", "CodeBuddyAI"];
+        let found = scan_dir_for_install_names(&tmp, &names, 2);
+        assert!(found.iter().any(|p| p == &root), "found: {found:?}");
+        assert!(found.iter().any(|p| p == &nested), "found: {found:?}");
+        assert!(!found.iter().any(|p| p == &irrelevant));
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn glob_versions_finds_global_versioned_app_exe() {
+        let tmp = std::env::temp_dir().join(format!(
+            "buddy-switch-global-glob-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let v = tmp.join("versions").join("5.13.4");
+        std::fs::create_dir_all(&v).unwrap();
+        std::fs::write(v.join("WorkBuddyAI-app.exe"), b"").unwrap();
+        let found = glob_versions_app_exes(Region::Global, &[tmp.clone()]);
+        assert_eq!(found, vec![v.join("WorkBuddyAI-app.exe")]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn env_install_vars_are_region_scoped() {
+        assert_eq!(env_install_dir_vars(Region::Cn)[0], ENV_CN_INSTALL_DIR);
+        assert_eq!(
+            env_install_dir_vars(Region::Global)[0],
+            ENV_GLOBAL_INSTALL_DIR
+        );
+        assert!(env_install_dir_vars(Region::Cn).contains(&ENV_INSTALL_DIR_LEGACY));
+        assert!(env_install_dir_vars(Region::Global).contains(&ENV_INSTALL_DIR_LEGACY));
     }
 
     /// 快照行筛选：只保留「精确映像名 + 线程数 > 0 + 非自身」的进程。
