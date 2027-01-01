@@ -632,7 +632,7 @@ pub async fn refresh_account_token_for(
     // 对齐官方 5.14.2 `refreshSession`：官方显式发送 `X-Auth-Refresh-Source: plugin`
     // （common4.js 源码实证），并附图灵设备令牌 `X-Device-Token`（有缓存即带）。
     headers.insert("X-Auth-Refresh-Source".to_string(), "plugin".to_string());
-    if let Some(token) = crate::modules::turing::device_token_wait(region, std::time::Duration::from_secs(5)) {
+    if let Some(token) = crate::modules::turing::device_token_wait_async(region, std::time::Duration::from_secs(8)).await {
         headers.insert("X-Device-Token".to_string(), token);
     }
     // 与官方 chat/刷新统一 User-Agent（消除同一账号 refresh 自称另一客户端的矛盾）。

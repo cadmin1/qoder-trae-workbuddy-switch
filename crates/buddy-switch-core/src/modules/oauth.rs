@@ -34,7 +34,6 @@ fn oauth_states() -> &'static Mutex<HashMap<String, OAuthInfo>> {
     OAUTH_STATES.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 发起 CN 登录。
 /// 登录接口基址（对齐官方客户端配置的 endpoint）：
 /// - CN：官方 5.14.2 `product.json` 的 `endpoint = https://www.workbuddy.cn`（不是
 ///   `billing_base` 的 `www.codebuddy.cn`）。此前 CN 登录打到 codebuddy.cn，签发的
@@ -79,6 +78,7 @@ fn login_headers(
     headers
 }
 
+/// 发起 CN 登录。
 pub async fn oauth_start() -> Result<Value, String> {
     oauth_start_for(Region::Cn).await
 }
@@ -175,7 +175,7 @@ pub async fn oauth_poll_for(region: Region, login_id: &str) -> Value {
     // 官方 `loopGetToken` 用 `composeDeviceRiskWithin(5e3)` 等待设备令牌后带 X-Device-Token
     // 轮询换票（device-token.js 的 token-issue 场景）。这里同样带上有界等待的设备令牌。
     let device_token =
-        crate::modules::turing::device_token_wait(region, std::time::Duration::from_secs(5));
+        crate::modules::turing::device_token_wait_async(region, std::time::Duration::from_secs(8)).await;
     let poll_headers = login_headers(region, device_token.clone(), true);
     let resp = http_request(&url, "GET", None, Some(&poll_headers)).await;
     let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);

@@ -206,8 +206,10 @@ const GLOBAL_SPEC: RegionSpec = RegionSpec {
     billing_base: "https://www.workbuddy.ai",
     models_path: "/v3/config",
     catalog_ua: CatalogUa::App,
-    fallback_app_version: "5.14.2",
-    platform: "workbuddy",
+    // 2027-01-01 实测国际版客户端 5.13.4 `cli/product.json`：endpoint=www.workbuddy.ai、
+    // `authentication.attributes.platform = "workbuddy-ai"`、genieVersion=5.13.4。
+    fallback_app_version: "5.13.4",
+    platform: "workbuddy-ai",
 };
 
 /// 取 region 的描述符。
@@ -413,7 +415,7 @@ mod tests {
         assert_eq!(spec.accounts_trash_filename, "accounts.trash.global.json");
         assert_eq!(spec.models_path, "/v3/config");
         assert_eq!(spec.catalog_ua, CatalogUa::App);
-        assert_eq!(spec.fallback_app_version, "5.14.2");
+        assert_eq!(spec.fallback_app_version, "5.13.4");
     }
 
     #[test]

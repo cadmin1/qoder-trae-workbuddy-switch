@@ -179,6 +179,13 @@ pub const CN_FALLBACK_CLIENT_VERSION: &str = "5.14.2";
 /// CN 随包 CLI 回落版本（与 [`CN_FALLBACK_CLIENT_VERSION`] 同批实测）。
 pub const CN_FALLBACK_CLI_VERSION: &str = "2.191.1";
 
+/// Global（WorkBuddy AI）客户端回落版本：本机未安装国际版客户端 / 元数据不可读时使用。
+/// 2027-01-01 实测国际版 5.13.4（`D:\WorkBuddyAI\versions\5.13.4\resources\install-manifest.json`
+/// `appVersion`），随包 CLI 2.185.0（`...\cli\package.json`）。
+pub const GLOBAL_FALLBACK_CLIENT_VERSION: &str = "5.13.4";
+/// Global 随包 CLI 回落版本。
+pub const GLOBAL_FALLBACK_CLI_VERSION: &str = "2.185.0";
+
 /// 测试 / 排障用：显式指定 WorkBuddy 安装根目录（覆盖真实安装探测）。
 pub const ENV_INSTALL_DIR: &str = "BUDDY_SWITCH_WORKBUDDY_INSTALL_DIR";
 
@@ -270,9 +277,10 @@ fn installed_app_version_windows(region: Region) -> Option<(String, String)> {
     // 已探测到的客户端可执行文件：`versions\<ver>\WorkBuddy-app.exe` 或根目录启动器。
     let exe = crate::modules::auth_file::workbuddy_app_path_for(region);
     if let Some(parent) = exe.parent() {
-        if parent.join("resources").is_dir() {
-            roots.push(parent.to_path_buf());
-        }
+        // 始终把 exe 所在目录当作候选安装根（`scan_versions_dir` 会扫其 `versions/*`）：
+        // 国际版实测装在 `D:\WorkBuddyAI\WorkBuddyAI.exe`，安装根目录下没有 `resources/`，
+        // 只有 `versions/5.13.4/`——只按 `resources/` 判定会漏掉国际版版本探测。
+        roots.push(parent.to_path_buf());
         if let Some(root) = parent.parent() {
             if parent.file_name().is_some_and(|name| {
                 name.to_string_lossy()
@@ -475,7 +483,7 @@ pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
     let info = resolve_app_version(region);
     let fallback_version = match region {
         Region::Cn => CN_FALLBACK_CLIENT_VERSION,
-        Region::Global => region_spec(region).fallback_app_version,
+        Region::Global => GLOBAL_FALLBACK_CLIENT_VERSION,
     };
     let client_version =
         if info.source != AppVersionSource::Fallback && valid_app_version(&info.version) {
@@ -488,7 +496,11 @@ pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
         .as_deref()
         .and_then(read_cli_version)
         .filter(|v| valid_cli_version(v));
-    let cli_version = cli_from_install.or_else(|| Some(CN_FALLBACK_CLI_VERSION.to_string()));
+    let fallback_cli = match region {
+        Region::Cn => CN_FALLBACK_CLI_VERSION,
+        Region::Global => GLOBAL_FALLBACK_CLI_VERSION,
+    };
+    let cli_version = cli_from_install.or_else(|| Some(fallback_cli.to_string()));
     ChatIdentity {
         client_version,
         cli_version,

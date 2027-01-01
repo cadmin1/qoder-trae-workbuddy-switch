@@ -17,14 +17,16 @@
 //! `app.asar.unpacked/native/turing-sdk` N-API 模块，调 `configure` + `fetchDeviceToken`
 //! 取真实令牌（与仓库既有 `at_rest` 用官方二进制解密 at-rest 信封同一范式）。
 //!
-//! ## 与官方一致的缓存语义（关键：绝不阻塞请求）
+//! ## 缓存与等待语义（对齐官方 `TuringSdkService`）
 //!
-//! 官方 `TuringSdkService` 是「缓存命中直接用（5 分钟刷新一次）；cache-miss 立即发空
-//! token 请求并异步触发刷新」。这里完全一致：
-//! - 命中内存缓存（TTL 4 分钟）⇒ 直接返回 `Some(token)`（微秒级）；
-//! - 缓存未命中 ⇒ **立即返回 `None` 放行当前请求**（不带该头，与官方 cache-miss 降级一致），
-//!   同时在后台线程拉一次子进程并写入缓存（下一次刷新/签到即带上）；
-//! - 子进程超时 15s 强杀回收，绝不遗留僵尸进程；不支持 Windows / 找不到客户端 ⇒ 静默跳过。
+//! 官方 `TuringSdkService` 缓存命中直接用（约 5 分钟刷新一次），强风控场景
+//! （登录换票 / 刷新 / 签到）用 `composeDeviceRiskWithin(3~5s)` 有界等待令牌：
+//! - 命中内存缓存（TTL 4 分钟）⇒ 立即返回 `Some(token)`（微秒级）；
+//! - 普通场景 `cached_device_token_or_prefetch` 缓存未命中立即返回 `None` 并后台预热；
+//! - 登录 / 刷新 / 签到走 `device_token_wait(_async)`：未命中时触发单飞预热并最多等待
+//!   `timeout`（覆盖 Electron 子进程冷拉 4~7s），拿到即带 `X-Device-Token`；超时仍拿不到
+//!   则返回 `None` 降级放行（与官方超时后省略该头一致）；
+//! - 子进程超时 30s 强杀回收，绝不遗留僵尸进程；非 Windows / 找不到官方客户端 ⇒ 静默跳过。
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -126,6 +128,21 @@ pub fn prewarm_async(region: Region) {
             .unwrap_or_else(|p| p.into_inner())
             .remove(&format!("{}", region.as_str()));
     }
+}
+
+/// async 版本的有界等待：把阻塞等待放进 blocking 线程池，避免占用 tokio 工作线程
+/// 影响同进程内其他并发请求（登录轮询 / 刷新 / 签到都在 async 上下文中调用）。
+pub async fn device_token_wait_async(
+    region: Region,
+    timeout: std::time::Duration,
+) -> Option<String> {
+    if let Some(token) = cached_device_token(region) {
+        return Some(token);
+    }
+    tokio::task::spawn_blocking(move || device_token_wait(region, timeout))
+        .await
+        .ok()
+        .flatten()
 }
 
 /// 有界等待设备 token：缓存命中立即返回；未命中触发（或等待进行中的）后台拉取，
