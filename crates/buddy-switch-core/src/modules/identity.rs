@@ -106,10 +106,10 @@ pub fn chat_user_agent(
             "invalid client version for chat User-Agent: {client_version:?}"
         ));
     }
-    let product = match region {
-        Region::Global => "WorkBuddy AI",
-        Region::Cn => "WorkBuddy",
-    };
+    // 官方 5.14.2 `buildVlmGatewayHeaders` 实证：UA 两段均为 `WorkBuddy/<appVersion>`，
+    // 随后跟 `CLI/<cliVersion>`（CN / Global 一致，不写 `WorkBuddy AI`）。
+    let _ = region;
+    let product = "WorkBuddy";
     let mut parts = vec![
         format!("WorkBuddy/{client_version}"),
         format!("{product}/{client_version}"),
@@ -488,10 +488,7 @@ pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
         .as_deref()
         .and_then(read_cli_version)
         .filter(|v| valid_cli_version(v));
-    let cli_version = cli_from_install.or_else(|| match region {
-        Region::Cn => Some(CN_FALLBACK_CLI_VERSION.to_string()),
-        Region::Global => None,
-    });
+    let cli_version = cli_from_install.or_else(|| Some(CN_FALLBACK_CLI_VERSION.to_string()));
     ChatIdentity {
         client_version,
         cli_version,
@@ -523,7 +520,7 @@ mod tests {
     fn chat_user_agent_has_two_product_forms() {
         assert_eq!(
             chat_user_agent(Region::Global, "5.5.2", None).unwrap(),
-            "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2"
+            "WorkBuddy/5.5.2 WorkBuddy/5.5.2"
         );
         assert_eq!(
             chat_user_agent(Region::Cn, "5.5.6", None).unwrap(),
@@ -539,7 +536,7 @@ mod tests {
         );
         assert_eq!(
             chat_user_agent(Region::Global, "5.5.2", Some("2.137.1-rc.1")).unwrap(),
-            "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/2.137.1-rc.1"
+            "WorkBuddy/5.5.2 WorkBuddy/5.5.2 CLI/2.137.1-rc.1"
         );
     }
 

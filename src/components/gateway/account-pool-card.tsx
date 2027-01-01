@@ -1,6 +1,7 @@
 import { Info, Loader2 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { useNow } from "@/lib/use-now";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DemoAction } from "@/components/demo-action";
@@ -154,7 +155,9 @@ function formatRemaining(ms: number, now: number): string {
   return `${Math.round(hours / 24)}d`;
 }
 
-function modelCoolingBadge(account: GatewayPoolAccount, t: ReturnType<typeof useT>): ReactNode {
+function ModelCoolingBadge({ account }: { account: GatewayPoolAccount }) {
+  const t = useT();
+  const now = useNow(15_000);
   const details = account.modelCooldownDetails ?? {};
   const rows = Object.entries(account.modelCoolings ?? {}).map(([model, until]) => ({
     model,
@@ -163,7 +166,6 @@ function modelCoolingBadge(account: GatewayPoolAccount, t: ReturnType<typeof use
     // 上游文案里声明的恢复时刻（`0` = 上游没说）。
     declared: details[model]?.upstreamResetAtMs ?? 0,
   }));
-  const now = Date.now();
   // 只展示仍有效的（后端已过滤，这里再兜一次防时钟漂移导致的负数）。
   const live = rows.filter((row) => Number.isFinite(row.until) && row.until > now);
   if (!live.length) return null;
@@ -545,7 +547,7 @@ export function AccountPoolCard({
                         {/* 模型级冷却：账号本身可用，只是**这个模型**在冷却。
                             必须与账号级 `cooling` 分开显示 —— 混在一起会让人把「换个模型就好」
                             误判成「这个号废了」。 */}
-                        {modelCoolingBadge(account, t)}
+                        <ModelCoolingBadge account={account} />
                         {/* ★ issue #312：被风控持久化暂停的账号必须显示原因与「解除暂停」出口。
                             若 status 已被后端改成 risk_paused，徽标已说明；这里只补原因文本。
                             若它同时因其它原因（如 disabled）保留了原状态，额外挂一个风控徽标。 */}

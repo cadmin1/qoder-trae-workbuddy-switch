@@ -1379,6 +1379,10 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
             "X-IDE-Version".to_string(),
             identity.client_version.clone(),
         );
+        headers.insert(
+            "X-Product-Version".to_string(),
+            identity.client_version.clone(),
+        );
         headers.insert("X-Private-Data".to_string(), "true".to_string());
         headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
         headers.insert("X-Product".to_string(), "SaaS".to_string());
@@ -1390,57 +1394,79 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
             headers.insert("X-Enterprise-Id".to_string(), eid.clone());
             headers.insert("X-Tenant-Id".to_string(), eid);
         }
+        insert_official_request_ids(&mut headers);
         return headers;
     }
-    let origin = region_spec(region).billing_base;
-    let accept_language = match region {
-        Region::Global => "en-US",
-        Region::Cn => "zh-CN",
+    // Global 分支同样对齐官方桌面客户端（`buildVlmGatewayHeaders` + `applyGatewayHeaders`
+    // + `client-identity.js`）：Global 上游开启渠道校验（code 11128）后，旧版网页风格头
+    // （Origin / Referer / X-No-*、缺 X-Client-Version）会被判为非官方客户端拦截。
+    let _ = region;
+    let identity = crate::modules::identity::resolve_chat_identity(Region::Global);
+    let platform = match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        "linux" => "linux",
+        other => other,
     };
-    headers.insert(
-        "Accept".to_string(),
-        "application/json, text/event-stream".to_string(),
-    );
-    headers.insert("Accept-Language".to_string(), accept_language.to_string());
-    headers.insert("X-CodeBuddy-Request".to_string(), "1".to_string());
-    headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
-    headers.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
-    headers.insert("Origin".to_string(), origin.to_string());
-    headers.insert("Referer".to_string(), format!("{origin}/"));
+    headers.insert("Accept".to_string(), "application/json".to_string());
     headers.insert("Content-Type".to_string(), "application/json".to_string());
     headers.insert(
         "Authorization".to_string(),
-        format!(
-            "Bearer {}",
-            get_str(account, "access_token").unwrap_or_default()
-        ),
+        format!("Bearer {}", get_str(account, "access_token").unwrap_or_default()),
     );
-    match get_str(account, "uid") {
-        Some(uid) => {
-            headers.insert("X-User-Id".to_string(), uid);
-        }
-        None => {
-            headers.insert("X-No-User-Id".to_string(), "1".to_string());
-        }
-    }
-    match get_str(account, "enterpriseId").or_else(|| get_str(account, "enterprise_id")) {
-        Some(eid) => {
-            headers.insert("X-Enterprise-Id".to_string(), eid);
-        }
-        None => {
-            headers.insert("X-No-Enterprise-Id".to_string(), "1".to_string());
-        }
-    }
-    match get_str(account, "domain") {
-        Some(domain) => {
-            headers.insert("X-Domain".to_string(), domain);
-        }
-        None => {
-            headers.insert("X-No-Department-Info".to_string(), "1".to_string());
-        }
-    }
+    headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
+    headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
+    headers.insert("X-Client-Version".to_string(), identity.client_version.clone());
+    headers.insert("X-Client-Platform".to_string(), platform.to_string());
+    headers.insert("X-Client-Product".to_string(), "workbuddy-desktop".to_string());
+    headers.insert("X-CodeBuddy-Request".to_string(), "1".to_string());
+    headers.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
+    headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
+    headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
+    headers.insert("X-IDE-Version".to_string(), identity.client_version.clone());
+    headers.insert("X-Product-Version".to_string(), identity.client_version.clone());
+    headers.insert("X-Private-Data".to_string(), "true".to_string());
     headers.insert("X-Product".to_string(), "SaaS".to_string());
+    headers.insert(
+        "X-Domain".to_string(),
+        get_str(account, "domain")
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or_else(|| "www.workbuddy.ai".to_string()),
+    );
+    if let Some(uid) = get_str(account, "uid").filter(|u| !u.trim().is_empty()) {
+        headers.insert("X-User-Id".to_string(), uid);
+    }
+    if let Some(eid) = get_str(account, "enterpriseId")
+        .or_else(|| get_str(account, "enterprise_id"))
+        .filter(|e| !e.trim().is_empty())
+    {
+        headers.insert("X-Enterprise-Id".to_string(), eid.clone());
+        headers.insert("X-Tenant-Id".to_string(), eid);
+    }
+    insert_official_request_ids(&mut headers);
     headers
+}
+
+/// 官方 `applyGatewayHeaders` 必带的会话 / 请求 ID 四元组。
+///
+/// 2027-01-01 实测：Global 上游渠道校验（`11128 request illegal`）在缺少
+/// `X-Conversation-ID` / `X-Conversation-Request-ID` / `X-Conversation-Message-ID` /
+/// `X-Request-ID`（只给其中一个也不够）时直接拦截；补齐后同一账号返回 200 SSE。
+/// 同时上游要求首条消息为 `system`（Global 由 `prepare_international_chat_body` 保证）。
+fn insert_official_request_ids(headers: &mut HashMap<String, String>) {
+    headers.insert(
+        "X-Conversation-ID".to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    headers.insert(
+        "X-Conversation-Request-ID".to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    headers.insert(
+        "X-Conversation-Message-ID".to_string(),
+        uuid::Uuid::new_v4().to_string(),
+    );
+    headers.insert("X-Request-ID".to_string(), uuid::Uuid::new_v4().to_string());
 }
 
 #[cfg(test)]
@@ -1714,6 +1740,9 @@ mod tests {
                 "X-Client-Product",
                 "X-Client-Version",
                 "X-CodeBuddy-Request",
+                "X-Conversation-ID",
+                "X-Conversation-Message-ID",
+                "X-Conversation-Request-ID",
                 "X-Domain",
                 "X-Enterprise-Id",
                 "X-IDE-Name",
@@ -1721,6 +1750,8 @@ mod tests {
                 "X-IDE-Version",
                 "X-Private-Data",
                 "X-Product",
+                "X-Product-Version",
+                "X-Request-ID",
                 "X-Requested-With",
                 "X-Tenant-Id",
                 "X-User-Id",
@@ -1829,54 +1860,35 @@ mod tests {
     }
 
     #[test]
-    fn build_chat_headers_global_uses_no_star_conventions_and_never_carries_refresh_token() {
+    fn build_chat_headers_global_aligns_official_desktop_and_never_carries_refresh_token() {
         let acc = json!({
             "access_token": "AT",
             "refresh_token": "SECRET_REFRESH",
             "uid": "u1",
-            "domain": "www.codebuddy.cn",
+            "domain": "www.workbuddy.ai",
         });
         let headers = build_chat_headers(Region::Global, &acc);
         assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
-        assert_eq!(
-            headers.get("X-Domain").map(String::as_str),
-            Some("www.codebuddy.cn")
-        );
-        assert_eq!(
-            headers.get("X-No-Enterprise-Id").map(String::as_str),
-            Some("1")
-        );
+        assert_eq!(headers.get("X-Domain").map(String::as_str), Some("www.workbuddy.ai"));
+        assert_eq!(headers.get("X-Client-Product").map(String::as_str), Some("workbuddy-desktop"));
+        assert_eq!(headers.get("X-Agent-Intent").map(String::as_str), Some("craft"));
+        assert_eq!(headers.get("X-IDE-Name").map(String::as_str), Some("WorkBuddy"));
+        assert_eq!(headers.get("X-IDE-Version").map(String::as_str), headers.get("X-Client-Version").map(String::as_str));
         assert_eq!(headers.get("X-Product").map(String::as_str), Some("SaaS"));
-        assert_eq!(
-            headers.get("Origin").map(String::as_str),
-            Some("https://www.workbuddy.ai")
-        );
-        assert_eq!(
-            headers.get("Authorization").map(String::as_str),
-            Some("Bearer AT")
-        );
-        // 安全红线：chat 头绝不携带 refresh token。
+        assert_eq!(headers.get("Authorization").map(String::as_str), Some("Bearer AT"));
         assert!(!headers.contains_key("X-Refresh-Token"));
         assert!(!headers.values().any(|v| v == "SECRET_REFRESH"));
     }
 
     #[test]
-    fn build_chat_headers_marks_missing_identity_with_no_flags() {
+    fn build_chat_headers_global_omits_missing_identity_without_no_flags() {
         let acc = json!({"access_token": "AT"});
         let headers = build_chat_headers(Region::Global, &acc);
-        assert_eq!(headers.get("X-No-User-Id").map(String::as_str), Some("1"));
-        assert_eq!(
-            headers.get("X-No-Enterprise-Id").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            headers.get("X-No-Department-Info").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            headers.get("Origin").map(String::as_str),
-            Some("https://www.workbuddy.ai")
-        );
+        for removed in ["X-No-User-Id", "X-No-Enterprise-Id", "X-No-Department-Info", "Origin", "Referer", "Accept-Language"] {
+            assert!(!headers.contains_key(removed), "Global 不得发送 {removed}");
+        }
+        assert!(!headers.contains_key("X-User-Id"));
+        assert_eq!(headers.get("X-Domain").map(String::as_str), Some("www.workbuddy.ai"));
     }
 
     fn account(id: &str, uid: Option<&str>, nickname: &str, email: Option<&str>) -> Value {
@@ -3910,8 +3922,8 @@ pub fn load_trash_for(region: Region) -> Vec<TrashEntry> {
         .unwrap_or_else(|_| load_trash_from_path(&path))
 }
 
-/// 清空某 region 的回收站，返回删除条数（**不可逆**）。
-pub fn clear_trash_for(region: Region) -> usize {
+/// 清空某 region 的回收站（**失败返回 Err**，绝不把写盘失败吞成「0 条」）。
+pub fn clear_trash_checked_for(region: Region) -> Result<usize, String> {
     let trash_path = accounts_trash_file_for(region);
     with_account_file_locks(&[&trash_path], || {
         let before = load_trash_checked_locked(&trash_path)?.len();
@@ -3920,7 +3932,12 @@ pub fn clear_trash_for(region: Region) -> usize {
         }
         Ok(before)
     })
-    .unwrap_or_default()
+    .map_err(|error| error.to_string())
+}
+
+/// 兼容包装：内部清理/测试用；对外命令一律走 [`clear_trash_checked_for`]。
+pub fn clear_trash_for(region: Region) -> usize {
+    clear_trash_checked_for(region).unwrap_or_default()
 }
 
 /// 留存清理（单 region）：清过期 + 裁上限。返回被清理条数。

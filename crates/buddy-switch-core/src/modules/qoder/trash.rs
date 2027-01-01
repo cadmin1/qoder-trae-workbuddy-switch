@@ -268,15 +268,18 @@ pub fn purge_account_for(region: QoderRegion, key: &str) -> Result<bool, String>
 /// 文件损坏（解析失败）时**不覆盖**：返回 0 如实表示「没数出条目」。反例：把损坏当空库
 /// 直接写空，等于在一次「界面以为回收站是空的」的误判上，把用户仅存的、也许还能手工抢救的
 /// 数据彻底抹掉 —— fail-closed 在这里是「宁可不写」。
-pub fn clear_trash_for(region: QoderRegion) -> usize {
-    let before = match load_trash_checked_for(region) {
-        Ok(entries) => entries.len(),
-        Err(_) => 0,
-    };
+/// 清空回收站（失败如实返回 Err；旧版 `let _ = save_trash_to` 吞错仍返回 before 条数）。
+pub fn clear_trash_checked_for(region: QoderRegion) -> Result<usize, String> {
+    let entries = load_trash_checked_for(region).map_err(|error| error.to_string())?;
+    let before = entries.len();
     if before > 0 {
-        let _ = save_trash_to(region, &[]);
+        save_trash_to(region, &[])?;
     }
-    before
+    Ok(before)
+}
+
+pub fn clear_trash_for(region: QoderRegion) -> usize {
+    clear_trash_checked_for(region).unwrap_or_default()
 }
 
 /// 留存清理（单区域）：清过期 + 裁上限。返回被清理条数（`StartupMaintenance` 调用）。

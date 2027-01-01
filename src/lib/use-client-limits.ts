@@ -19,28 +19,53 @@ export function useClientLimits(region: Region) {
     ? snapshot.data : undefined;
   const { byUid, nextReset } = useMemo(() => accountLimits(data), [data]);
 
-  const load = useCallback(async () => {
+  const run = useCallback(async (background: boolean) => {
     const seq = ++requestSeq.current;
-    setLoading(true);
-    setError(null);
+    if (!background) {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const next = await clientLimits(region, WINDOW_DAYS[windowKey]);
       if (seq !== requestSeq.current) return;
       setSnapshot({ windowKey, data: next });
+      setError(null);
       void loadProbePassive(region, next);
     } catch (cause) {
       if (seq !== requestSeq.current) return;
-      setSnapshot(undefined);
+      // 后台静默刷新失败时保留已有快照，不把已显示的数据抹成空白。
+      if (!background) setSnapshot(undefined);
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      if (seq === requestSeq.current) setLoading(false);
+      // loading 只由前台请求驱动；后台静默请求从不碰 loading，也不应把前台 loading 卡住。
+      if (!background) setLoading(false);
     }
   }, [region, windowKey, loadProbePassive]);
+
+  const load = useCallback(() => run(false), [run]);
+  const refresh = useCallback(() => run(true), [run]);
 
   useEffect(() => {
     void load();
     return () => { requestSeq.current += 1; };
   }, [load]);
+
+  // 实时性优化：可见期间每 30s 静默对齐一次，切回窗口立即刷新（新出现的限流/状态变化不再等重置时刻）。
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      void refresh();
+    };
+    const timer = window.setInterval(tick, 30_000);
+    const onActive = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", onActive);
+    window.addEventListener("focus", onActive);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onActive);
+      window.removeEventListener("focus", onActive);
+    };
+  }, [refresh]);
 
   // 仅在最近的重置时刻重读本地日志，状态仍由后端判定。
   useEffect(() => {
@@ -50,5 +75,5 @@ export function useClientLimits(region: Region) {
     return () => window.clearTimeout(timer);
   }, [nextReset, loading, load]);
 
-  return { windowKey, setWindowKey, data, loading, error, load, byUid };
+  return { windowKey, setWindowKey, data, loading, error, load, refresh, byUid };
 }

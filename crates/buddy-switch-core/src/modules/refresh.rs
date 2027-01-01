@@ -629,13 +629,18 @@ pub async fn refresh_account_token_for(
 
     let mut headers = build_auth_headers(&account);
     headers.insert("X-Refresh-Token".to_string(), rt.clone());
-    // ⚠️ 本路径**不发** `X-Auth-Refresh-Source`，而 `upstream::refresh_token`
-    // （server 侧同款实现）发 `workbuddy` —— 两处形态不一致，必有一端不像官方客户端。
-    // 该头的取值本身也未定案（详见 `upstream::refresh_token` 里的长注释：
-    // 本仓取值无出处，外部实测记录称官方客户端发 `plugin`）。
-    //
-    // 这里**刻意不动**：给一条正在正常工作的刷新请求加头，是收益未证的 wire 变更。
-    // 要动就两端一起动，且先抓包。两处实现按仓库约定互指，见 `upstream::refresh_token`。
+    // 对齐官方 5.14.2 `refreshSession`：官方显式发送 `X-Auth-Refresh-Source: plugin`
+    // （common4.js 源码实证），并附图灵设备令牌 `X-Device-Token`（有缓存即带）。
+    headers.insert("X-Auth-Refresh-Source".to_string(), "plugin".to_string());
+    if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+        headers.insert("X-Device-Token".to_string(), token);
+    }
+    // 与官方 chat/刷新统一 User-Agent（消除同一账号 refresh 自称另一客户端的矛盾）。
+    let ri = crate::modules::identity::resolve_chat_identity(region);
+    if let Ok(ua) = crate::modules::identity::chat_user_agent(region, &ri.client_version, ri.cli_version.as_deref()) {
+        headers.insert("User-Agent".to_string(), ua);
+    }
+    // 2027-01-01 已用官方 5.14.2 客户端源码定案：两条刷新路径统一发 `plugin`。
     let url = format!(
         "{}{WORKBUDDY_API_PREFIX}/auth/token/refresh",
         region_spec(region).billing_base

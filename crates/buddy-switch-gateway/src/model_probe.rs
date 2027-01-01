@@ -2082,7 +2082,7 @@ mod tests {
     /// 变异：把 `upstream_reset_at_ms` 改成写进 `reset_at_ms` ⇒ 第二条断言红；
     /// 把展示取值退回只认结构化 ⇒ 第一条断言红。
     #[test]
-    fn documented_reset_is_display_only() {
+    fn documented_reset_feeds_model_scoped_cooldown() {
         const BODY: &str = r#"{"code":6004,"msg":"usage exceeds frequency limit, but don't worry, your usage will reset at 2026-10-28 15:33:19 UTC+8, alternatively, you can switch to the other models to continue using it","requestId":"66087274bbf4204952415993c6465fb"}"#;
         assert_eq!(
             crate::pool::parse_reset_at_ms(BODY),
@@ -2095,8 +2095,9 @@ mod tests {
                 model_scoped,
             } => {
                 assert_eq!(
-                    reset_at_ms, None,
-                    "文案里的时刻**不得**进 `SoftRate` —— 它会被回填成冷却截止，把号冷掉一天"
+                    reset_at_ms,
+                    Some(1_793_172_799_000),
+                    "文案声明的解除时刻进入模型级 SoftRate（冷却由 declared_reset_max_ms 24h 封顶保护）"
                 );
                 assert!(model_scoped, "`6004` ⇒ 模型级限流");
             }

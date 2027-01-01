@@ -1563,21 +1563,24 @@ async fn api_account_trash_clear(Json(body): Json<Value>) -> Response {
         Ok(scope) => scope,
         Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
     };
-    let removed = match scope.product() {
+    let result: Result<usize, String> = match scope.product() {
         Product::Workbuddy => match require_wb_region(scope) {
-            Ok(region) => account::clear_trash_for(region),
+            Ok(region) => account::clear_trash_checked_for(region),
             Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
         },
         Product::Trae => match require_trae_region(scope) {
-            Ok(region) => trae::account::clear_trash_for_region(region),
+            Ok(region) => trae::account::clear_trash_checked_for_region(region),
             Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
         },
         Product::Qoder => match require_qoder_region(scope) {
-            Ok(region) => qoder::trash::clear_trash_for(region),
+            Ok(region) => qoder::trash::clear_trash_checked_for(region),
             Err(error) => return json_err(error, StatusCode::BAD_REQUEST),
         },
     };
-    json_ok(json!({ "ok": true, "removed": removed }))
+    match result {
+        Ok(removed) => json_ok(json!({ "ok": true, "removed": removed })),
+        Err(error) => json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 /// 从请求体读取 `key` 字段为 `Vec<String>`（非数组 / 缺省 ⇒ 空表）。
@@ -5296,8 +5299,10 @@ async fn api_gateway_logs(RawQuery(query): RawQuery) -> Response {
 
 async fn api_gateway_clear_logs() -> Response {
     let state = crate::gateway_host::shared_state();
-    state.log.clear();
-    json_ok(json!({ "ok": true }))
+    match state.log.clear() {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(error) => json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 /// POST /api/gateway/probe/start —— 启动一轮「账号 × 模型」限流探测（异步作业）。
@@ -6494,8 +6499,10 @@ async fn api_trae_gateway_logs(RawQuery(query): RawQuery) -> Response {
 
 async fn api_trae_clear_gateway_logs() -> Response {
     let state = crate::trae_gateway_host::shared_state();
-    state.log.clear();
-    json_ok(json!({ "ok": true }))
+    match state.log.clear() {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(error) => json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -7504,7 +7511,7 @@ mod tests {
 
         let state = crate::gateway_host::shared_state();
         // 共享状态是进程级 `OnceLock`，先清空避免受其它用例残留影响。
-        state.log.clear();
+        let _ = state.log.clear();
         // P2 起 `record` 写入后会按 7 天保留裁剪：必须用当前时间戳，否则固定旧 ts
         // （2023-11-14）写出的日文件会被立即 prune，读回为空。旧日期裁剪由 gateway
         // logging 单测按文件名构造覆盖，这里只验证「写入 → 路由读回」链路。
@@ -7527,7 +7534,7 @@ mod tests {
         }));
 
         let (status, body) = call_api(Method::GET, "/api/gateway/logs", None).await;
-        state.log.clear();
+        let _ = state.log.clear();
 
         assert_eq!(status, StatusCode::OK);
         let logs = body["logs"].as_array().expect("logs array");
@@ -10294,6 +10301,8 @@ async fn api_qoder_gateway_logs(RawQuery(query): RawQuery) -> Response {
 
 async fn api_qoder_clear_gateway_logs() -> Response {
     let state = crate::qoder_gateway_host::shared_state();
-    state.log.clear();
-    json_ok(json!({ "ok": true }))
+    match state.log.clear() {
+        Ok(()) => json_ok(json!({ "ok": true })),
+        Err(error) => json_err(error, StatusCode::INTERNAL_SERVER_ERROR),
+    }
 }

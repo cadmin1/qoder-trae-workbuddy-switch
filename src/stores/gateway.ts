@@ -301,7 +301,8 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     try {
       set({ status: normalizeGatewayStatus(await api.gatewayStatus()) });
     } catch (e) {
-      set({ status: null, error: api.asError(e) });
+      // 保留上次成功的 status 快照，避免一次轮询失败就把账号池清空成 null。
+      set({ error: api.asError(e) });
     }
   },
 

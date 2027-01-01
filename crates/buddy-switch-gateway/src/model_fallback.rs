@@ -1174,3 +1174,37 @@ mod tests {
         assert_eq!(targets[1].state, TargetState::Disabled);
     }
 }
+
+#[cfg(test)]
+mod chain_delete_tests {
+    use super::*;
+    use buddy_switch_core::modules::product::Scope;
+    use serde_json::json;
+
+    #[test]
+    fn set_scope_replaces_chains_so_deleted_chain_does_not_come_back() {
+        let mut store = ModelFallback::default();
+        let initial: ScopeFallback = serde_json::from_value(json!({
+            "enabled": true,
+            "chains": {
+                "m1": { "targets": [{ "scope": null, "model": "t1" }], "enabled": true },
+                "m2": { "targets": [{ "scope": null, "model": "t2" }], "enabled": true }
+            }
+        }))
+        .unwrap();
+        store.set_scope(Scope::WbCn, normalize(Scope::WbCn, initial));
+        assert_eq!(plan_for(&store, Scope::WbCn, "m2").len(), 2);
+
+        let after_delete: ScopeFallback = serde_json::from_value(json!({
+            "enabled": true,
+            "chains": {
+                "m1": { "targets": [{ "scope": null, "model": "t1" }], "enabled": true }
+            }
+        }))
+        .unwrap();
+        store.set_scope(Scope::WbCn, normalize(Scope::WbCn, after_delete));
+        assert_eq!(plan_for(&store, Scope::WbCn, "m2").len(), 1, "deleted chain must not trigger");
+        assert_eq!(plan_for(&store, Scope::WbCn, "m1").len(), 2, "kept chain untouched");
+    }
+}
+

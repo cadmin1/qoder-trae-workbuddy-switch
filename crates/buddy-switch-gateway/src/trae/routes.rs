@@ -177,7 +177,8 @@ fn is_responses_endpoint(endpoint: &str) -> bool {
 /// 上游 UA：对齐参考实现 agent-task 档的 `Trae/<appVersion>`（`identity.appVersion`），
 /// 版本号走 [`super::ide_version`] 单点取值（可被环境变量覆盖）。
 fn trae_user_agent() -> String {
-    format!("Trae/{}", ide_version())
+    // 官方 TTNet 出站统一 `TraeClient/TTNet`（MITM 实抓），不再拼旧插件版本号。
+    "TraeClient/TTNet".to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -2063,6 +2064,18 @@ pub(crate) async fn chat_once_for_account_with_function(
 ///   1. 该账号 v3 优先窗口内 ⇒ 直接试 v3，不通再照常走 `llm_utils_chat`；
 ///   2. `llm_utils_chat` 回 403 且带 access_rejected 标记 ⇒ 试 v3 一次；
 ///      成功则记 1 小时「v3 优先」并回成功响应，失败/不适用（带图等）回原错误。
+/// Trae CN：优先走 `create_agent_task`（agent v3），不适用或失败时回退 `llm_utils_chat`。
+///
+/// ★ 2027-01-01 实测依据：
+///   - 官方 3.4.46 客户端 MITM 抓包中 `llm_utils_chat` 调用为 0 次（官方已不用它）；
+///   - 网关 `llm_utils_chat` 不带 pin 实测回 `400 x-request-pin or x-requested-at is empty`，
+///     带密封 pin 实测回 `403 {"code":4011,"message":"access_rejected [U002]"}`（端点级封禁）；
+///   - 同一账号同一时刻经新 host（`api5-normal.mchost.guru`）+ 统一画像调用 `agent_v3`，
+///     `deepseek-v4.1-flash`、`deepseek-v4.1-flash-1214`、`Doubao-Seed-2.1-Turbo` 共 5 组实测
+///     全部 HTTP 200 且 1~2.3s 内返回真实模型正文与 token usage。
+///
+/// 旧实现先发 `llm_utils_chat`：每轮必浪费一次失败请求，且它的 403 会误触发会话隔离、
+/// 旧版 400 还不会回退。改为 v3 优先后正常文本请求直达可用端点。
 async fn send_cn_with_v3_fallback(
     state: &TraeGatewayState,
     account: &PickedTraeAccount,
@@ -2072,48 +2085,30 @@ async fn send_cn_with_v3_fallback(
     variant: TraeVariant,
     capture: Option<&Capture>,
 ) -> Result<reqwest::Response, (u16, String)> {
-    let mut v3_tried = false;
-    if state.agent_v3_preferred(&account.uid).await {
-        v3_tried = true;
-        if let Some(Ok(response)) =
-            send_agent_v3(state, account, raw, prepared, variant, capture).await
-        {
-            return Ok(response);
-        }
-        // v3 这次没通：清掉偏好，下面照常先试 `llm_utils_chat`。
-        state.forget_agent_v3_preferred(&account.uid).await;
-    }
-    match send_llm_chat(state, account, converted, variant, capture).await {
-        Ok(response) => Ok(response),
-        Err((status, detail))
-            if !v3_tried && is_access_rejected_response(status, &detail) =>
-        {
-            match send_agent_v3(state, account, raw, prepared, variant, capture).await {
-                Some(Ok(response)) => {
-                    state
-                        .remember_agent_v3_preferred(&account.uid, AGENT_V3_PREFERRED_TTL_MS)
-                        .await;
-                    Ok(response)
-                }
-                Some(Err((v3_status, v3_detail))) => {
-                    // v3 也失败：把两段原因都带上；状态码优先用 v3 的（0 = 传输层失败，
-                    // 保留原 403 以走 `AccessRejected` 分类：不暂停、不冷却账号）。
-                    let combined = format!(
-                        "{detail}；agent v3 回退亦失败（HTTP {}）：{v3_detail}",
-                        if v3_status == 0 {
-                            "—".to_string()
-                        } else {
-                            v3_status.to_string()
-                        }
-                    );
-                    Err((if v3_status == 0 { status } else { v3_status }, combined))
-                }
-                // 带图 / 非 solo 通道等不适用 v3 ⇒ 保留原错误。
-                None => Err((status, detail)),
+    if let Some(v3_result) = send_agent_v3(state, account, raw, prepared, variant, capture).await {
+        return match v3_result {
+            Ok(response) => {
+                state
+                    .remember_agent_v3_preferred(&account.uid, AGENT_V3_PREFERRED_TTL_MS)
+                    .await;
+                Ok(response)
             }
-        }
-        Err((status, detail)) => Err((status, detail)),
+            Err((v3_status, v3_detail)) => {
+                match send_llm_chat(state, account, converted, variant, capture).await {
+                    Ok(response) => Ok(response),
+                    Err((status, detail)) => {
+                        let combined = format!(
+                            "agent v3 失败（HTTP {}）：{v3_detail}；llm_utils_chat 亦失败（HTTP {status}）：{detail}",
+                            if v3_status == 0 { "—".to_string() } else { v3_status.to_string() }
+                        );
+                        Err((if v3_status != 0 { v3_status } else { status }, combined))
+                    }
+                }
+            }
+        };
     }
+    // 不适用 v3（带图 / 非 solo 通道 / 无有效消息等）：维持原 llm_utils_chat 通道。
+    send_llm_chat(state, account, converted, variant, capture).await
 }
 
 /// 发一次 `llm_utils_chat`：拿到响应头即返回，不读 body。
@@ -2174,7 +2169,8 @@ async fn send_llm_chat(
 ) -> Result<reqwest::Response, (u16, String)> {
     let url = format!("{}{TRAE_LLM_CHAT_PATH}", state.upstream);
     let trace_id = trace_id();
-    let request_id = format!("req_{}", uuid_like());
+    let request_id = format!("req_{}", uuid::Uuid::new_v4());
+    let trae_request_id = format!("req_{}", &uuid_like()[..24]);
 
     let response = state
         .http
@@ -2189,17 +2185,20 @@ async fn send_llm_chat(
         .header("x-uid", &account.uid)
         .header("x-plugin-channel", "icube-ai")
         .header("x-app-id", TRAE_APP_ID)
-        .header("x-app-version", "default")
+        // 设备画像统一走 core（与 v3 / 模型列表一致），不再写死另一套品牌与 OS。
+        .header("x-app-version", ide_version())
         .header("x-app-version-code", ide_version_code())
         .header("x-ide-version", ide_version())
         .header("x-ide-version-code", ide_version_code())
         .header("x-ide-version-type", "stable")
         .header("x-device-type", "windows")
-        .header("x-device-brand", "CREFG-XX")
+        .header("x-device-brand", buddy_switch_core::modules::trae::platform::client_device_brand())
         .header("x-device-cpu", "Intel")
         .header("x-device-id", &account.device_id)
         .header("x-machine-id", &account.machine_id)
-        .header("x-os-version", "Windows 11 Home China")
+        .header("x-os-version", buddy_switch_core::modules::trae::platform::client_os_version())
+        .header("x-requested-at", (chrono::Utc::now().timestamp_millis() / 1000).to_string())
+        .header("x-requested-at-ms", chrono::Utc::now().timestamp_millis().to_string())
         .header("request-traffic-type", "prod")
         .header("package-type", "stable_cn")
         .header("x-lgw-req-sdk-type", "3")
@@ -2207,14 +2206,14 @@ async fn send_llm_chat(
         .header("x-lscbd-platform", "windows")
         .header("x-ss-dp", "787976")
         .header("app-version", ide_version())
-        .header("x-custom-trace-id", &trace_id[..16])
+        .header("x-custom-trace-id", &uuid_like())
         .header(
             "x-flow-traceparent",
             format!("04-{}-{}-01", &trace_id[3..35], uuid_like()),
         )
         .header("x-tt-trace-id", &trace_id)
         .header("x-request-id", &request_id)
-        .header("x-trae-request-id", &request_id)
+        .header("x-trae-request-id", &trae_request_id)
         .body(body.to_vec())
         .send()
         .await

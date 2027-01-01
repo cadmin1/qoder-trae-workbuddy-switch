@@ -429,6 +429,7 @@ export function ModelProbeCard({
     const rows: string[][] = [[
       t("shared.gateway.probe.csv.account"),
       t("shared.gateway.probe.csv.model"),
+      t("shared.gateway.probe.csv.modelId"),
       t("shared.gateway.probe.csv.state"),
       t("shared.gateway.probe.csv.source"),
       t("shared.gateway.probe.csv.note"),
@@ -447,7 +448,7 @@ export function ModelProbeCard({
           s.kind === "probed"
             ? displayText(probedMap[a.uid][m.id].reason) ?? reason(s.state)
             : reason(s.state);
-        rows.push([a.name, m.name, label(s.state), src, note]);
+        rows.push([a.name, m.name, m.id, label(s.state), src, note]);
       }
     const csv = rows.map((r) => r.map(csvCell).join(",")).join("\n");
     downloadCsv(`model-probe-${region}.csv`, csv);
@@ -608,7 +609,7 @@ function SetupBody(props: {
       />
       <PickGrid
         empty={t("shared.gateway.probe.noModels")}
-        items={models.map((m) => ({ key: m.id, label: m.name }))}
+        items={models.map((m) => ({ key: m.id, label: m.id !== m.name ? `${m.name} · ${m.id}` : m.name }))}
         selected={modelsSel}
         onToggle={props.onToggleModel}
       />
@@ -1018,8 +1019,15 @@ function DoneBody(props: {
                   {t("shared.gateway.probe.colAccount")}
                 </th>
                 {orderedModels.map((m) => (
-                  <th key={m.id} className="max-w-24 truncate px-1.5 py-0.5 text-center font-normal text-muted-foreground" title={m.name}>
-                    {m.name}
+                  <th
+                    key={m.id}
+                    className="max-w-32 px-1.5 py-0.5 text-center font-normal text-muted-foreground"
+                    title={m.id !== m.name ? `${m.name}（${m.id}）` : m.name}
+                  >
+                    <div className="truncate">{m.name}</div>
+                    {m.id !== m.name ? (
+                      <div className="truncate font-mono text-[10px] text-muted-foreground/80">{m.id}</div>
+                    ) : null}
                   </th>
                 ))}
                 <th className="px-2 py-0.5 text-right font-normal text-muted-foreground">
@@ -1052,7 +1060,7 @@ function DoneBody(props: {
                       const reasonText = cell ? displayText(cell.reason) ?? "" : "";
                       const title = t("shared.gateway.probe.cellTitle", {
                         account: a.name,
-                        model: m.name,
+                        model: m.id !== m.name ? `${m.name}（${m.id}）` : m.name,
                         state: props.label(s.state),
                         source: src,
                         reason: cell ? reasonText || props.reason(s.state) : props.reason(s.state),
@@ -1062,6 +1070,9 @@ function DoneBody(props: {
                           <div className="flex items-center gap-1.5 font-medium">
                             <i className={cn("size-2.5 rounded-[3px] border border-border", STAT_DOT[s.state] ?? "")} />
                             {props.label(s.state)}
+                          </div>
+                          <div>
+                            {t("shared.gateway.probe.modelId")}：<span className="font-mono">{m.id}</span>
                           </div>
                           <div className="text-muted-foreground">
                             {t("shared.gateway.probe.detailSource")}：{src}

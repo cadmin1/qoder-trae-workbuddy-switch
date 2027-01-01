@@ -636,6 +636,24 @@ function RegionPoolCard({ region }: { region: Region }) {
     void refreshStatus();
   }, [probeFinishedAt, refreshStatus]);
 
+  /* 实时性优化（2027-01-01）：停留页面期间账号池冷却/限流也会变化，不能只靠进页面刷新。
+     每 15s 在页面可见时静默对齐一次；切回标签页 / 窗口聚焦立即刷新。 */
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState !== "visible") return;
+      void useGatewayStore.getState().refreshStatus();
+    };
+    const timer = window.setInterval(tick, 15_000);
+    const onActive = () => { if (document.visibilityState === "visible") tick(); };
+    document.addEventListener("visibilitychange", onActive);
+    window.addEventListener("focus", onActive);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onActive);
+      window.removeEventListener("focus", onActive);
+    };
+  }, []);
+
   const { pool, accounts, diagnose } = poolOf(status, region);
   const strategy = view.strategy;
   const preferredUid =

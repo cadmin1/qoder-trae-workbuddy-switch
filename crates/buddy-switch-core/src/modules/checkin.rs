@@ -112,7 +112,13 @@ async fn checkin_request_for(region: Region, path: &str, account: &Value) -> Val
         return json!({"code": -2, "message": err});
     }
     let url = format!("{}{path}", region_spec(region).billing_base);
-    let headers = build_auth_headers(account);
+    let mut headers = build_auth_headers(account);
+    // 官方 device-token.js：checkin 属于图灵风控场景，需带 `X-Device-Token`。
+    if crate::modules::turing::needs_device_token_path(path) {
+        if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+            headers.insert("X-Device-Token".to_string(), token);
+        }
+    }
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
     let _risk_permit = match crate::modules::risk_control::admit_platform_request(
         "workbuddy",

@@ -116,6 +116,7 @@ pub mod token_daily;
 pub mod token_stats;
 pub mod trae;
 pub mod travel;
+pub mod turing;
 pub mod update;
 pub mod upstream;
 // VS Code 内 CodeBuddy 扩展（tencent-cloud.coding-copilot）账号切换。

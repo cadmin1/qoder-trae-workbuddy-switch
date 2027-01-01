@@ -377,6 +377,8 @@ export const zh = {
   "shared.gateway.probe.sourceUnknown": "尚未探测",
   "shared.gateway.probe.csv.account": "账号",
   "shared.gateway.probe.csv.model": "模型",
+  "shared.gateway.probe.csv.modelId": "模型编号",
+  "shared.gateway.probe.modelId": "模型编号",
   "shared.gateway.probe.csv.state": "状态",
   "shared.gateway.probe.csv.source": "来源",
   "shared.gateway.probe.csv.note": "说明",

@@ -77,7 +77,7 @@ pub const AUTH_RELOCATED_SINCE: (u32, u32, u32) = (5, 13, 0);
 /// - 5.13 的迁移状态机（`.migrated` / `already-migrated`）在 5.11.3 里**不存在**，
 ///   只能在 5.13 真机上验证；本模块的 ②、④ 是对该行为的建模。
 pub fn config_root_for(region: Region) -> PathBuf {
-    let mut env_dir = std::env::var("WORKBUDDY_CONFIG_DIR").ok().and_then(|dir| {
+    let env_dir_raw = std::env::var("WORKBUDDY_CONFIG_DIR").ok().and_then(|dir| {
         let dir = dir.trim();
         if dir.is_empty() {
             None
@@ -96,12 +96,12 @@ pub fn config_root_for(region: Region) -> PathBuf {
     //   （既有 `resolve_*` 用例依赖它，照常生效）；指向**之外**的一律视为宿主
     //   注入的真实凭据根，测试期忽略。
     #[cfg(test)]
-    if let (Some(home), Some(dir)) = (crate::modules::config::home_override_dir(), env_dir.as_ref())
-    {
-        if !dir.starts_with(&home) {
-            env_dir = None;
-        }
-    }
+    let env_dir = match (crate::modules::config::home_override_dir(), env_dir_raw.as_ref()) {
+        (Some(home), Some(dir)) if !dir.starts_with(&home) => None,
+        _ => env_dir_raw,
+    };
+    #[cfg(not(test))]
+    let env_dir = env_dir_raw;
     if let Some(dir) = env_dir {
         return dir;
     }

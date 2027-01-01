@@ -421,10 +421,17 @@ pub fn account_purge(scope: String, key: String) -> Result<Value, String> {
 #[tauri::command(rename_all = "camelCase")]
 pub fn account_trash_clear(scope: String) -> Result<Value, String> {
     let scope = resolve_scope_param(Some(&scope))?;
+    // 删除失败必须 Err 返回给前端，禁止「失败也 toast 已清空」（风控审查 2027-01-01）。
     let removed = match scope.product() {
-        Product::Workbuddy => account::clear_trash_for(require_wb_region(scope)?),
-        Product::Trae => trae::account::clear_trash_for_region(require_trae_region(scope)?),
-        Product::Qoder => qoder::trash::clear_trash_for(require_qoder_region(scope)?),
+        Product::Workbuddy => {
+            account::clear_trash_checked_for(require_wb_region(scope)?)?
+        }
+        Product::Trae => {
+            trae::account::clear_trash_checked_for_region(require_trae_region(scope)?)?
+        }
+        Product::Qoder => {
+            qoder::trash::clear_trash_checked_for(require_qoder_region(scope)?)?
+        }
     };
     Ok(json!({ "ok": true, "removed": removed }))
 }
@@ -4212,14 +4219,14 @@ pub async fn get_gateway_logs(date: Option<String>, limit: Option<u64>) -> Value
 
 /// POST /api/gateway/logs/clear —— 清空日志。
 #[tauri::command]
-pub async fn clear_gateway_logs() -> Value {
+pub async fn clear_gateway_logs() -> Result<Value, String> {
     let state = gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || {
-        state.log.clear();
-        json!({ "ok": true })
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        state.log.clear()?;
+        Ok(json!({ "ok": true }))
     })
     .await
-    .unwrap_or_else(|_| json!({ "ok": false }))
+    .map_err(|error| format!("清空日志失败: {error}"))?
 }
 
 /// POST /api/gateway/probe/start —— 启动一轮「账号 × 模型」限流探测（异步作业）。
@@ -5404,14 +5411,14 @@ pub async fn get_trae_gateway_logs(date: Option<String>, limit: Option<u64>) -> 
 
 /// POST /api/trae/gateway/logs/clear —— 清空日志。
 #[tauri::command]
-pub async fn clear_trae_gateway_logs() -> Value {
+pub async fn clear_trae_gateway_logs() -> Result<Value, String> {
     let state = trae_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || {
-        state.log.clear();
-        json!({ "ok": true })
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        state.log.clear()?;
+        Ok(json!({ "ok": true }))
     })
     .await
-    .unwrap_or_else(|_| json!({ "ok": false }))
+    .map_err(|error| format!("清空日志失败: {error}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -6959,12 +6966,12 @@ pub async fn get_qoder_gateway_logs(date: Option<String>, limit: Option<u64>) ->
 
 /// POST /api/qoder/gateway/logs/clear —— 清空日志。
 #[tauri::command]
-pub async fn clear_qoder_gateway_logs() -> Value {
+pub async fn clear_qoder_gateway_logs() -> Result<Value, String> {
     let state = qoder_gateway::shared_state();
-    tauri::async_runtime::spawn_blocking(move || {
-        state.log.clear();
-        json!({ "ok": true })
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        state.log.clear()?;
+        Ok(json!({ "ok": true }))
     })
     .await
-    .unwrap_or_else(|_| json!({ "ok": false }))
+    .map_err(|error| format!("清空日志失败: {error}"))?
 }

@@ -374,6 +374,62 @@ impl ConversationContext {
     }
 }
 
+/// 多账号隔离：把「本轮基础会话上下文」确定性地派生成「某账号专属」的上下文。
+///
+/// 背景（风控审查 2027-01-01）：网关在一轮内遇到失败会换账号重试，若把同一个
+/// `X-Conversation-ID` / `X-Conversation-Request-ID` 原样发给两个不同 uid，上游视角
+/// 就是「同一个会话在两个账号之间流转」，属于典型的账号共享滥用信号。
+///
+/// 派生规则：确定性哈希 `hash(uid | 原值)` ——
+/// - 同一账号跨轮拿到同一个 ID（保留会话连续性与 prompt cache 亲和）；
+/// - 不同账号互不相同（切断跨账号会话关联）；
+/// - `uid` 为空时原样返回（保持无账号场景的既有行为）。
+pub fn context_for_account(
+    context: &ConversationContext,
+    uid: &str,
+) -> ConversationContext {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return context.clone();
+    }
+    let conversation_id = match Uuid::parse_str(&context.conversation_id) {
+        Ok(_) => {
+            let digest = Sha256::digest(
+                format!("conv-uuid|{uid}|{}", context.conversation_id).as_bytes(),
+            );
+            let mut bytes: [u8; 16] = digest[..16].try_into().expect("sha256");
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            Uuid::from_bytes(bytes).to_string()
+        }
+        Err(_) => request_id_for_session(
+            "conversation-acct",
+            &format!("{uid}|{}", context.conversation_id),
+        ),
+    };
+    let conversation_request_id = request_id_for_session(
+        "conversation-request-acct",
+        &format!("{uid}|{}", context.conversation_request_id),
+    );
+    let trace_id = context.trace_id.as_ref().map(|trace| {
+        request_id_for_session("trace-acct", &format!("{uid}|{trace}"))
+    });
+    ConversationContext {
+        conversation_id,
+        conversation_request_id,
+        trace_id,
+    }
+}
+
+/// 同一次消息在不同账号上的尝试使用不同 `message_id`（同账号重试保持稳定，格式为 32 hex）。
+pub fn message_id_for_account(message_id: &str, uid: &str) -> String {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return message_id.to_string();
+    }
+    request_id_for_session("message-acct", &format!("{uid}|{message_id}"))
+}
+
 /// 构造会话头族。`message_id` 由调用方传入，便于同一次请求内多处复用同一 id。
 pub fn conversation_headers(
     context: &ConversationContext,
@@ -861,5 +917,41 @@ mod tests {
             first["X-Request-ID"], second["X-Request-ID"],
             "单次请求 id 必须各自独立"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod account_isolation_tests {
+    use super::*;
+
+    #[test]
+    fn conversation_context_is_isolated_per_account_and_stable_within_account() {
+        let base = ConversationContext::new(
+            Some("c0a80101-0000-4000-8000-000000000001".to_string()),
+            Some("req-turn-1"),
+            None,
+            None,
+            Some("0123456789abcdef0123456789abcdef".to_string()),
+        );
+        let a1 = context_for_account(&base, "uid-a");
+        let a2 = context_for_account(&base, "uid-a");
+        let b1 = context_for_account(&base, "uid-b");
+
+        assert_eq!(a1.conversation_id, a2.conversation_id, "同账号跨轮必须稳定");
+        assert_eq!(a1.conversation_request_id, a2.conversation_request_id);
+        assert_ne!(a1.conversation_id, b1.conversation_id, "不同账号不得共享会话 ID");
+        assert_ne!(a1.conversation_request_id, b1.conversation_request_id);
+        assert_ne!(a1.trace_id, b1.trace_id);
+        assert!(Uuid::parse_str(&a1.conversation_id).is_ok(), "UUID 形态保持");
+
+        let empty = context_for_account(&base, "");
+        assert_eq!(empty.conversation_id, base.conversation_id);
+    }
+
+    #[test]
+    fn message_id_is_isolated_per_account() {
+        assert_ne!(message_id_for_account("m1", "uid-a"), message_id_for_account("m1", "uid-b"));
+        assert_eq!(message_id_for_account("m1", "uid-a"), message_id_for_account("m1", "uid-a"));
     }
 }

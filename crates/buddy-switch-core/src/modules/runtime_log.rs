@@ -762,15 +762,25 @@ pub fn read(params: &Value) -> Value {
 ///
 /// 只删本模块命名的文件（[`parse_log_name`] 判据），同目录其它东西一律不碰。
 pub fn clear() -> Result<Value, String> {
-    let mut removed = 0;
-    for (_date, _part, path) in list_log_files() {
-        if std::fs::remove_file(&path).is_ok() {
-            removed += 1;
-        }
-    }
-    // 写入器缓存里还记着旧字节数 ⇒ 复位，否则下一次写会以为分片已满而白滚一格。
+    // 先释放当前打开的日志文件句柄（Windows 下句柄未关会导致 remove_file 失败）。
     if let Ok(mut guard) = WRITER.lock() {
         *guard = None;
+    }
+    let mut removed = 0;
+    let mut failures: Vec<String> = Vec::new();
+    for (_date, _part, path) in list_log_files() {
+        match std::fs::remove_file(&path) {
+            Ok(()) => removed += 1,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => failures.push(format!("{}: {error}", path.display())),
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "日志未全部删除：已删除 {removed} 个，{} 个失败（{}）",
+            failures.len(),
+            failures.first().map(String::as_str).unwrap_or("")
+        ));
     }
     Ok(json!({ "ok": true, "removed": removed }))
 }

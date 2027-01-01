@@ -2296,6 +2296,102 @@ fn reset_machine_guid(guid: &str) -> Result<(), String> {
     Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 
+// ---------------------------------------------------------------------------
+// 统一设备画像（2027-01-01 官方 MITM 抓包回归）
+// ---------------------------------------------------------------------------
+
+/// 官方客户端在 Windows 上上报的 `x-os-version`（读注册表 `ProductName`，
+/// 本机实抓 = `Windows 10 Enterprise LTSC 2021`）。全进程缓存一次。
+pub fn client_os_version() -> String {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            registry_string(r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName")
+                .unwrap_or_else(|| "Windows 11 Pro".to_string())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            "macOS 27.0.1".to_string()
+        }
+    })
+    .clone()
+}
+
+/// 官方客户端的 `x-device-brand`（CPUID hypervisor vendor；本机 VM 实抓 = `KVM`）。
+/// 全进程缓存一次，保证跨接口一致。
+pub fn client_device_brand() -> String {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        #[cfg(target_os = "windows")]
+        {
+            hypervisor_brand()
+                .or_else(|| {
+                    registry_string(
+                        r"HKLM\HARDWARE\DESCRIPTION\System\BIOS",
+                        "SystemManufacturer",
+                    )
+                })
+                .unwrap_or_else(|| "All Series".to_string())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            "MacBookPro18,3".to_string()
+        }
+    })
+    .clone()
+}
+
+fn registry_string(path: &str, value: &str) -> Option<String> {
+    let out = std::process::Command::new("reg")
+        .args(["query", path, "/v", value])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines()
+        .find(|line| line.contains("REG_SZ"))
+        .and_then(|line| line.split("REG_SZ").nth(1))
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+#[cfg(target_arch = "x86_64")]
+fn hypervisor_brand() -> Option<String> {
+    use std::arch::x86_64::__cpuid;
+    let features = __cpuid(1);
+    if features.ecx & (1 << 31) == 0 {
+        return None;
+    }
+    let v = __cpuid(0x4000_0000);
+    let mut raw = [0u8; 12];
+    raw[0..4].copy_from_slice(&v.ebx.to_ne_bytes());
+    raw[4..8].copy_from_slice(&v.ecx.to_ne_bytes());
+    raw[8..12].copy_from_slice(&v.edx.to_ne_bytes());
+    let vendor = String::from_utf8_lossy(&raw).trim_end_matches('\0').trim().to_string();
+    if vendor.is_empty() {
+        return None;
+    }
+    let mapped = match vendor.as_str() {
+        "KVMKVMKVM" => "KVM",
+        "Microsoft Hv" => "Hyper-V",
+        "VMwareVMware" => "VMware",
+        "XenVMMXenVMM" => "Xen",
+        "VBoxVBoxVBox" => "VirtualBox",
+        " prl hyperv" => "Parallels",
+        "TCGTCGTCGTCG" => "QEMU",
+        _ => vendor.as_str(),
+    };
+    Some(mapped.to_string())
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn hypervisor_brand() -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

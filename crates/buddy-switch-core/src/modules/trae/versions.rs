@@ -7,7 +7,7 @@
 //! | 位置 | 用途 | 改造前取值 |
 //! |:--|:--|:--|
 //! | 网关 `trae/mod.rs` | chat / catalog 的 `x-ide-version`、`app-version`、请求体 | `0.1.50` / `20260811` |
-//! | `trae/model_list_upstream.rs` | 清单拉取的同类头 | `3.4.4` / `20260924` |
+//! | `trae/model_list_upstream.rs` | 清单拉取的同类头 | `3.4.46` / `20261224` |
 //! | `trae/mod.rs`（`TRAE_APP_VERSION`） | 签到 / 额度 | `0.1.45` |
 //!
 //! 三处口径**本来就不一致**（网关 `0.1.50` vs 清单 `3.4.4`）：没有证据表明哪一种
@@ -31,15 +31,15 @@
 use std::sync::OnceLock;
 
 /// 网关 chat / catalog 的 IDE 版本（`x-ide-version`、`app-version`、请求体 `ide_version`）。
-pub const DEFAULT_IDE_VERSION: &str = "0.1.50";
+pub const DEFAULT_IDE_VERSION: &str = "3.4.46";
 /// 与 [`DEFAULT_IDE_VERSION`] 配套的版本号（`x-app-version-code`、`x-ide-version-code`）。
-pub const DEFAULT_IDE_VERSION_CODE: &str = "20260811";
+pub const DEFAULT_IDE_VERSION_CODE: &str = "20261224";
 /// 清单拉取（`model_list_upstream`）用的默认 IDE 版本。
-pub const DEFAULT_LIST_IDE_VERSION: &str = "3.4.4";
+pub const DEFAULT_LIST_IDE_VERSION: &str = "3.4.46";
 /// 清单拉取用的默认版本号。
-pub const DEFAULT_LIST_IDE_VERSION_CODE: &str = "20260924";
+pub const DEFAULT_LIST_IDE_VERSION_CODE: &str = "20261224";
 /// 签到 / 额度接口的 `app-version`。
-pub const DEFAULT_APP_VERSION: &str = "0.1.45";
+pub const DEFAULT_APP_VERSION: &str = "3.4.46";
 /// agent v3（`create_agent_task`）出站 IDE 版本回落常量（issue #347 第三轮）。
 pub const DEFAULT_V3_IDE_VERSION: &str = "3.4.46";
 /// agent v3 出站配套版本码回落常量。
@@ -231,11 +231,11 @@ mod tests {
 
     #[test]
     fn defaults_match_the_pre_refactor_literals() {
-        assert_eq!(DEFAULT_IDE_VERSION, "0.1.50");
-        assert_eq!(DEFAULT_IDE_VERSION_CODE, "20260811");
-        assert_eq!(DEFAULT_LIST_IDE_VERSION, "3.4.4");
-        assert_eq!(DEFAULT_LIST_IDE_VERSION_CODE, "20260924");
-        assert_eq!(DEFAULT_APP_VERSION, "0.1.45");
+        assert_eq!(DEFAULT_IDE_VERSION, "3.4.46");
+        assert_eq!(DEFAULT_IDE_VERSION_CODE, "20261224");
+        assert_eq!(DEFAULT_LIST_IDE_VERSION, "3.4.46");
+        assert_eq!(DEFAULT_LIST_IDE_VERSION_CODE, "20261224");
+        assert_eq!(DEFAULT_APP_VERSION, "3.4.46");
     }
 
     #[test]
@@ -290,8 +290,8 @@ mod tests {
         // Valid newer detected client upgrades the default cleanly.
         assert_eq!(resolve_list_ide_version(None, Some("v3.6.2")), "3.6.2");
         assert_eq!(
-            resolve_list_ide_version_code(Some("   "), Some("20261201")),
-            "20261201"
+            resolve_list_ide_version_code(Some("   "), Some("20261225")),
+            "20261225"
         );
         // Anti-downgrade: older stream / Electron version / malformed strings never downgrade.
         for low in ["0.1.69", "1.107.1", "3.4.3", "not-a-semver", "2.3.87413.1"] {
@@ -301,7 +301,7 @@ mod tests {
                 "{low} must not downgrade {DEFAULT_LIST_IDE_VERSION}"
             );
         }
-        for bad_code in ["20260811", "20260923", "2026-12-01", "12345", "99999999"] {
+        for bad_code in ["20260811", "20261201", "20261223", "2026-12-01", "12345", "99999999"] {
             assert_eq!(
                 resolve_list_ide_version_code(None, Some(bad_code)),
                 DEFAULT_LIST_IDE_VERSION_CODE,

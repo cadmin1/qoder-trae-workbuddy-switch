@@ -338,6 +338,8 @@ export const en = {
   "shared.gateway.probe.sourceUnknown": "Not probed yet",
   "shared.gateway.probe.csv.account": "Account",
   "shared.gateway.probe.csv.model": "Model",
+  "shared.gateway.probe.csv.modelId": "Model ID",
+  "shared.gateway.probe.modelId": "Model ID",
   "shared.gateway.probe.csv.state": "State",
   "shared.gateway.probe.csv.source": "Source",
   "shared.gateway.probe.csv.note": "Note",

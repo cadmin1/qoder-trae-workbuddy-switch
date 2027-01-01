@@ -969,15 +969,24 @@ pub fn purge_for_region(region: TraeRegion, user_id: &str) -> Result<(), String>
 }
 
 /// 清空某区域回收站，返回删除条数（**不可逆**）。
-pub fn clear_trash_for_region(region: TraeRegion) -> usize {
-    let before = load_trash_for_region(region).len();
+/// 清空回收站（失败如实返回 Err；文件损坏不静默清空，避免误报「已清空」）。
+pub fn clear_trash_checked_for_region(region: TraeRegion) -> Result<usize, String> {
+    let path = paths::accounts_trash_file_for_region(region);
+    let entries: Vec<TrashEntry> = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text)
+            .map_err(|error| format!("回收站文件损坏，拒绝清空: {error}"))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(format!("读取回收站失败: {error}")),
+    };
+    let before = entries.len();
     if before > 0 {
-        let _ = store::write_json(
-            &paths::accounts_trash_file_for_region(region),
-            &Vec::<TrashEntry>::new(),
-        );
+        store::write_json(&path, &Vec::<TrashEntry>::new())?;
     }
-    before
+    Ok(before)
+}
+
+pub fn clear_trash_for_region(region: TraeRegion) -> usize {
+    clear_trash_checked_for_region(region).unwrap_or_default()
 }
 
 /// 留存清理（单区域）：清过期 + 裁上限。返回清理条数。

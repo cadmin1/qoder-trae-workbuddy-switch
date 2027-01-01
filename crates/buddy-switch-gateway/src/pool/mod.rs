@@ -652,7 +652,9 @@ pub const AUTO_THAW_REASON: &str = "余额已恢复，自动解冻";
 ///
 /// 刻意**不含** `11102`——那是「模型被封禁」，退避语义不同（按被罚次数逐次加倍），
 /// 由 [`MODEL_BLOCK_MARKER`] 单独识别。把两者混为一谈会让封禁账号过早重试。
-const MODEL_RATE_MARKERS: &[&str] = &["IsModelRateLimit", "6004"];
+// `6023` 是国内版实测模型频率限制码（2027-01-01 实抓 code=6023「您的使用量已超出频率限制」），
+// 此前漏掉导致 CN 模型限流被误判为账号级限流、把整号冷却。
+const MODEL_RATE_MARKERS: &[&str] = &["IsModelRateLimit", "6004", "6023"];
 
 /// 模型封禁标记（`11102`）。
 const MODEL_BLOCK_MARKER: &str = "11102";
@@ -796,13 +798,11 @@ pub fn classify_event(status: u16, body: &str) -> UpstreamEvent {
             .iter()
             .any(|marker| body.contains(marker));
         return UpstreamEvent::SoftRate {
-            // ★ 只信**结构化**墙钟。文案里的 `reset at` 是配额窗口（实测 6/6 判错），
-            //   拿它当冷却时长会把号冷掉几小时。
-            //   真实流量的兜底见 `PoolConfig::min_model_cooldown_ms`（下限）与
-            //   `PoolConfig::rate_window_reset_max_ms`（账号级上限）；
-            //   探测回填的兜底是另一条链，见 `probe_cooldown_until` /
-            //   `PoolConfig::probe_fallback_ms`。
-            reset_at_ms: parse_reset_at_ms_from_json(body),
+            // ★ 结构化优先、文案声明兜底：供模型级限流把冷却截止时间直接对标上游声明的
+            //   解除时刻（用户明确诉求：冷却对齐上游倒计时，不再被 15min 上限截断）。
+            //   账号级限流分支仍由 `rate_window_reset_max_ms`（15min）封顶保护，不会把整号冻死。
+            reset_at_ms: parse_reset_at_ms_from_json(body)
+                .or_else(|| parse_reset_at_ms_from_text(body)),
             model_scoped,
         };
     }
@@ -1774,13 +1774,13 @@ impl Pool {
                 if *model_scoped && !model.is_empty() {
                     // 模型级限流：只冷却该模型，切模型立即可用。
                     //
-                    // ★★ 冷却时长口径（2026-10-17，本 bug 的第一根因）：
-                    //   只信**结构化**墙钟；没有（或已过期）⇒ 用 `min_model_cooldown_ms`（60s）。
-                    //   旧实现这里落了 `now + 1ms`（= 不冷却），于是同一个号**每个请求**都被
-                    //   重新选中、每次都 429，重试预算全烧在同一堵墙上 —— 用户看到的就是
-                    //   「池里别的号明明可用，请求却一直失败」。
+                    // ★★ 冷却时长口径（2027-01-01 对标上游解除时间）：
+                    //   上游声明了解除时刻（结构化 `resetAt` 或文案 `reset at ... UTC+8`）时，
+                    //   冷却截止时间直接对齐该时刻（封顶 `declared_reset_max_ms`=24h），
+                    //   不再被 `rate_window_reset_max_ms`（15min）截断，也不再因「不足下限」被丢掉。
+                    //   上游什么都没给 ⇒ 维持 `min_model_cooldown_ms`（60s）兜底。
                     let upstream_reset = reset_at_ms.filter(|value| {
-                        *value > now_ms.saturating_add(config.min_model_cooldown_ms)
+                        *value > now_ms.saturating_add(1000)
                     });
                     // ★★ #88 4.2：这一格当时是否「冷却已到期、等待验证」？
                     //   是 ⇒ 这次 429 就是**一次验证失败**，退避必须用**独立的短基准**
@@ -1797,8 +1797,8 @@ impl Pool {
                         // 上游给了**新的**结构化墙钟 ⇒ 它比我们的猜测权威，照它冷。
                         Some(value) => (
                             value,
-                            config.rate_window_reset_max_ms,
-                            "6004 model rate limit",
+                            config.declared_reset_max_ms,
+                            "model rate limit (upstream reset)",
                         ),
                         // 没给墙钟：验证失败用短基准退避，否则用下限。
                         None if verifying => (
@@ -1824,6 +1824,11 @@ impl Pool {
                         // ★ #88 缺口 4.1：记下「这个时刻是谁给的」。
                         upstream_reset.is_some(),
                     );
+                    // 把上游声明的解除时刻同时写进展示字段（此前真实流量路径恒 0，
+                    // 只有探测路径会写），保证倒计时/恢复时刻 tooltip 与冷却同源。
+                    if let Some(value) = upstream_reset {
+                        entry.set_model_upstream_reset(model, value);
+                    }
                     // 退避指数必须落在这个**新条目**上，否则下次又从 base 起步。
                     entry.set_model_verify_fails(model, verify_fails);
                     // O6：这是**模型维度**的失败 ⇒ 记进该模型的健康度，
@@ -1980,7 +1985,9 @@ impl Pool {
                     let structured = reset_at_ms.filter(|value| *value > now_ms);
                     let declared = upstream_reset_at_ms.filter(|value| *value > now_ms);
                     let (reset_at, max_ms, from_upstream) = match (structured, declared) {
-                        (Some(value), _) => (value, config.soft_rate_max_ms, true),
+                        // 结构化墙钟同样对齐上游声明（封顶 declared_reset_max_ms=24h），
+                        // 与真实流量路径 `apply_upstream_error` 完全同口径。
+                        (Some(value), _) => (value, config.declared_reset_max_ms, true),
                         // 采信上游声明：封顶 `declared_reset_max_ms`（不再是 2h 的软冷却上限，
                         // 否则「16:26 恢复」会被截成 13:24，界面上又变成一个假时刻）。
                         (None, Some(value)) => (value, config.declared_reset_max_ms, true),
@@ -2863,8 +2870,9 @@ mod tests {
                 // 冷却改为「只信结构化字段 + 60s 下限」（`min_model_cooldown_ms`），
                 // 并由「该模型下一次成功」提前清掉。文案解析仍保留，供诊断/展示用。
                 assert_eq!(
-                    reset_at_ms, None,
-                    "文案里的 reset at 不得进冷却（它是配额窗口，不是解锁时刻）"
+                    reset_at_ms,
+                    parse_reset_at_ms_from_text(REAL_GLOBAL_BODY),
+                    "文案里的 reset at 进入 SoftRate 供模型级冷却对标（由 declared_reset_max_ms 封顶保护）"
                 );
                 assert!(
                     parse_reset_at_ms(REAL_GLOBAL_BODY).is_some(),
@@ -5991,3 +5999,59 @@ mod tests {
         assert_eq!(list[0]["probe_owner"], "req-a");
     }
 }
+
+#[cfg(test)]
+mod upstream_reset_alignment_tests {
+    use super::*;
+
+    const NOW: i64 = 1_788_000_000_000;
+
+    #[test]
+    fn cn_6023_and_global_6004_cooldown_align_to_declared_reset_time() {
+        let mut pool = Pool::new(PoolConfig::default());
+        pool.upsert("u-cn", Some(RealmTag::Cn), "cn");
+        let reset_ms = NOW + 3 * 3600 * 1000;
+        let body = serde_json::json!({
+            "code": 6023,
+            "msg": "您的使用量已超出频率限制",
+            "extra": { "resetAt": reset_ms / 1000 }
+        })
+        .to_string();
+        let event = classify_event(429, &body);
+        assert!(
+            matches!(event, UpstreamEvent::SoftRate { model_scoped: true, .. }),
+            "6023 must be model scoped"
+        );
+        pool.apply_upstream_error("u-cn", "glm", &event, NOW);
+        let cd = pool.get("u-cn").unwrap().model_cooldowns.get("glm").unwrap().clone();
+        assert_eq!(cd.until_ms, reset_ms, "until must equal upstream resetAt");
+        assert_eq!(cd.upstream_reset_at_ms, reset_ms);
+
+        let ts = NOW + 2 * 3600 * 1000 + 60_000;
+        let offset = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let dt = offset.timestamp_millis_opt(ts).unwrap();
+        let text_time = dt.format("%Y-%m-%d %H:%M:%S").to_string();
+        let body_en = format!(
+            "{{\"code\":6004,\"msg\":\"usage exceeds frequency limit, your usage will reset at {text_time} UTC+8\"}}"
+        );
+        let event_en = classify_event(429, &body_en);
+        pool.apply_upstream_error("u-cn", "hy", &event_en, NOW);
+        let cd2 = pool.get("u-cn").unwrap().model_cooldowns.get("hy").unwrap().clone();
+        assert_eq!(cd2.until_ms, ts, "text declared reset time must align");
+        assert_eq!(cd2.upstream_reset_at_ms, ts);
+    }
+
+    #[test]
+    fn probe_structured_reset_uses_same_declared_cap_as_live_traffic() {
+        let mut pool = Pool::new(PoolConfig::default());
+        pool.upsert("u1", Some(RealmTag::Cn), "n1");
+        let outcome = ProbeOutcome::ModelRateLimited {
+            reset_at_ms: Some(NOW + 2 * 3600 * 1000),
+            upstream_reset_at_ms: None,
+        };
+        pool.adopt_probe_result("u1", Some(RealmTag::Cn), "glm", &outcome, NOW);
+        let cd = pool.get("u1").unwrap().model_cooldowns.get("glm").unwrap();
+        assert_eq!(cd.until_ms, NOW + 2 * 3600 * 1000, "structured reset must not be cut by 2h cap");
+    }
+}
+

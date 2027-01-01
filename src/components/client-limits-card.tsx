@@ -135,6 +135,21 @@ export function ClientLimitsCard({
     void loadProbeLedger(scope);
   }, [scope, refreshProbeStatus, loadProbeLedger]);
 
+  // 实时性优化：切回窗口 / 页面重新可见时对齐实测状态与台账（限流台账本身由 hook 定时静默刷新）。
+  useEffect(() => {
+    const onActive = () => {
+      if (document.visibilityState !== "visible") return;
+      void loadProbeLedger(scope);
+      void refreshProbeStatus(scope);
+    };
+    window.addEventListener("focus", onActive);
+    document.addEventListener("visibilitychange", onActive);
+    return () => {
+      window.removeEventListener("focus", onActive);
+      document.removeEventListener("visibilitychange", onActive);
+    };
+  }, [scope, loadProbeLedger, refreshProbeStatus]);
+
   const limits = useMemo(() => data?.limits ?? [], [data]);
   /* ★ 作业槽是**进程级单槽**（`probe_status` 后端不按作用域过滤）⇒ 必须判 scope，
      否则 A 平台的进度会画到 B 平台的卡上。 */

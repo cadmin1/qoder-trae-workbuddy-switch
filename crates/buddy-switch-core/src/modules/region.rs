@@ -206,7 +206,7 @@ const GLOBAL_SPEC: RegionSpec = RegionSpec {
     billing_base: "https://www.workbuddy.ai",
     models_path: "/v3/config",
     catalog_ua: CatalogUa::App,
-    fallback_app_version: "5.5.2",
+    fallback_app_version: "5.14.2",
     platform: "workbuddy",
 };
 
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(spec.accounts_trash_filename, "accounts.trash.global.json");
         assert_eq!(spec.models_path, "/v3/config");
         assert_eq!(spec.catalog_ua, CatalogUa::App);
-        assert_eq!(spec.fallback_app_version, "5.5.2");
+        assert_eq!(spec.fallback_app_version, "5.14.2");
     }
 
     #[test]

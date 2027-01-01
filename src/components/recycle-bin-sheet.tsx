@@ -166,7 +166,14 @@ export function RecycleBinSheet({ open, onOpenChange, scope, onRestored }: Recyc
     setClearing(true);
     try {
       const res = await api.accountTrashClear(scope);
-      toast.success(t("recycleBin.toast.cleared", { n: res.removed }));
+      // 二次核对删除条数：非空回收站却返回 0 条已删，绝不报「已清空」成功。
+      if (count > 0 && (res.removed ?? 0) !== count) {
+        toast.error(t("recycleBin.toast.clearFail"), {
+          description: `实际删除 ${res.removed ?? 0} / ${count} 条，剩余条目仍在回收站中`,
+        });
+      } else {
+        toast.success(t("recycleBin.toast.cleared", { n: res.removed }));
+      }
       await load();
     } catch (e) {
       toast.error(t("recycleBin.toast.clearFail"), { description: api.asError(e) });

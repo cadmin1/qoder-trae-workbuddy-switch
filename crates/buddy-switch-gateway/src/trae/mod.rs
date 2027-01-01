@@ -89,7 +89,9 @@ use pool::TraePool;
 /// `https://core-normal.trae.ai`，**但从未对真实上游跑通过**。
 /// 想按变体/地区切换出站时，请改 [`TraeGatewayConfig::upstream`] 的取值来源，
 /// 不要在调用点写分支 —— 该字段本来就是为"可重定向出站"设计的（e2e 测试也靠它）。
-pub const TRAE_AGENT_HOST: &str = "https://trae-api-cn.mchost.guru";
+/// 官方 TNC 调度后的实际边缘接入域（2027-01-01 MITM 实抓：chat / model_list 都走它），
+/// 与 `model_list_upstream` 的统一边缘域 `api5-normal.mchost.guru` 对齐。逻辑域名 `trae-api-cn.mchost.guru` 仍用于 referer 与 OAuth。
+pub const TRAE_AGENT_HOST: &str = "https://api5-normal.mchost.guru";
 
 /// SOLO 对话接口路径（消耗 IDE 积分，product_id 208）。
 pub const TRAE_LLM_CHAT_PATH: &str = "/api/agent/v3/llm_utils_chat";

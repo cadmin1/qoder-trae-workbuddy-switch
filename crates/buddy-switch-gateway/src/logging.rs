@@ -494,15 +494,32 @@ impl RequestLog {
     }
 
     /// 清空日志（内存快照 + 日目录下全部落盘文件 + 旧单文件）。
-    pub fn clear(&self) {
+    /// 清空日志（内存 + 磁盘）。删除磁盘文件失败时返回 `Err`，不再永远成功。
+    pub fn clear(&self) -> Result<(), String> {
         self.entries.lock().unwrap().clear();
         let _guard = self.io.lock().unwrap();
+        let mut failures: Vec<String> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
             for file in rd.flatten() {
-                let _ = std::fs::remove_file(file.path());
+                if let Err(error) = std::fs::remove_file(file.path()) {
+                    failures.push(format!("{}: {error}", file.path().display()));
+                }
             }
         }
-        let _ = std::fs::remove_file(&self.legacy);
+        if let Err(error) = std::fs::remove_file(&self.legacy) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                failures.push(format!("{}: {error}", self.legacy.display()));
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{} 个日志文件删除失败：{}",
+                failures.len(),
+                failures.first().map(String::as_str).unwrap_or("")
+            ))
+        }
     }
 
     /// 追加一条到当日文件（`YYYY-MM-DD.jsonl`，一行一条 JSON；超阈值滚到 `.1` / `.2` 分片）。

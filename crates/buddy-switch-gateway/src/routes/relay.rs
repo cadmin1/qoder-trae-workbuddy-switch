@@ -1459,7 +1459,10 @@ async fn relay_once(
                     )
                 };
                 // 只补会话关联头；沿用官方客户端设备身份。
-                let extra = session_headers::conversation_headers(&context, &message_id);
+                // 多账号隔离：同轮换号时按目标账号派生会话头，不跨 uid 共享会话 ID。
+                let account_context = session_headers::context_for_account(&context, &uid);
+                let account_message_id = session_headers::message_id_for_account(&message_id, &uid);
+                let extra = session_headers::conversation_headers(&account_context, &account_message_id);
                 state
                     .upstream
                     .chat_stream_with(

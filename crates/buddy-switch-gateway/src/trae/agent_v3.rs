@@ -28,6 +28,7 @@
 //! - 非 solo 通道（`git_ai` / `multimodal`）不走回退：dsh 的实现明确这两个通道
 //!   无法用 agent task 协议承载。
 
+use buddy_switch_core::modules::trae::platform;
 use std::collections::{HashMap, HashSet};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -185,99 +186,6 @@ fn hex_decode(text: &str) -> Option<Vec<u8>> {
 /// 与 magpie `v3Headers` / dsh `buildAgentTaskHeaders` 对齐：`TraeClient/TTNet` UA、
 /// `Authorization: Cloud-IDE-JWT` + `X-Ide-Token` + `X-Cloudide-Token` 三通道、
 /// `X-User-Region: CN`、以及 `X-Request-Pin` / `X-Requested-At`（服务端解封所需）。
-// ---------------------------------------------------------------------------
-// 设备画像（2027-01-01 官方实抓回归）
-// ---------------------------------------------------------------------------
-
-/// 本机设备画像：OS 版本与设备品牌。官方客户端从系统读取（MITM 实抓样例：
-/// `Windows 10 Enterprise LTSC 2021` / `KVM`），网关此前写死的
-/// `Windows 11 Pro` / `All%20Series` 与同 device_id 的官方遥测**自相矛盾**，
-/// 是 Trae 侧被风控 429 的首要嫌疑。
-#[derive(Debug, Clone)]
-struct DeviceProfile {
-    os_version: String,
-    device_brand: String,
-}
-
-fn registry_string(path: &str, value: &str) -> Option<String> {
-    let out = std::process::Command::new("reg")
-        .args(["query", path, "/v", value])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    text.lines()
-        .find(|line| line.contains("REG_SZ"))
-        .and_then(|line| line.split("REG_SZ").nth(1))
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-}
-
-/// CPUID hypervisor vendor（官方 `x-device-brand: KVM` 与本机 VM 一致）。
-#[cfg(target_arch = "x86_64")]
-fn hypervisor_brand() -> Option<String> {
-    use std::arch::x86_64::__cpuid;
-    let features = unsafe { __cpuid(1) };
-    if features.ecx & (1 << 31) == 0 {
-        return None;
-    }
-    let v = unsafe { __cpuid(0x4000_0000) };
-    let mut raw = [0u8; 12];
-    raw[0..4].copy_from_slice(&v.ebx.to_ne_bytes());
-    raw[4..8].copy_from_slice(&v.ecx.to_ne_bytes());
-    raw[8..12].copy_from_slice(&v.edx.to_ne_bytes());
-    let vendor = String::from_utf8_lossy(&raw).trim_end_matches('\0').trim().to_string();
-    if vendor.is_empty() {
-        return None;
-    }
-    let mapped = match vendor.as_str() {
-        "KVMKVMKVM" => "KVM",
-        "Microsoft Hv" => "Hyper-V",
-        "VMwareVMware" => "VMware",
-        "XenVMMXenVMM" => "Xen",
-        "VBoxVBoxVBox" => "VirtualBox",
-        " prl hyperv" => "Parallels",
-        "TCGTCGTCGTCG" => "QEMU",
-        _ => vendor.as_str(),
-    };
-    Some(mapped.to_string())
-}
-
-#[cfg(not(target_arch = "x86_64"))]
-fn hypervisor_brand() -> Option<String> {
-    None
-}
-
-fn device_profile() -> &'static DeviceProfile {
-    static PROFILE: std::sync::OnceLock<DeviceProfile> = std::sync::OnceLock::new();
-    PROFILE.get_or_init(|| {
-        let os_version = if cfg!(target_os = "windows") {
-            registry_string(
-                r"HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion",
-                "ProductName",
-            )
-            .unwrap_or_else(|| "Windows 11 Pro".to_string())
-        } else {
-            "Windows 11 Pro".to_string()
-        };
-        let device_brand = if cfg!(target_os = "windows") {
-            hypervisor_brand()
-                .or_else(|| {
-                    registry_string(r"HKLM\HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer")
-                })
-                .unwrap_or_else(|| "All Series".to_string())
-        } else {
-            "All Series".to_string()
-        };
-        DeviceProfile {
-            os_version,
-            device_brand,
-        }
-    })
-}
-
 pub fn v3_headers(
     jwt: &str,
     uid: &str,
@@ -294,8 +202,7 @@ pub fn v3_headers(
     let request_uuid = uuid::Uuid::new_v4().to_string();
     let ide_version = v3_client_version();
     let ide_version_code = v3_client_code();
-    let profile = device_profile();
-    vec![
+        vec![
         ("Content-Type", "application/json".to_string()),
         ("Accept", "text/event-stream".to_string()),
         ("Accept-Encoding", "identity".to_string()),
@@ -318,8 +225,8 @@ pub fn v3_headers(
         ("X-Device-Type", "windows".to_string()),
         ("X-Device-Cpu", "Intel".to_string()),
         // 官方实抓值来自本机系统（见 device_profile），不再写死。
-        ("X-OS-Version", profile.os_version.clone()),
-        ("X-Device-Brand", profile.device_brand.clone()),
+        ("X-OS-Version", platform::client_os_version()),
+        ("X-Device-Brand", platform::client_device_brand()),
         ("Request-Traffic-Type", "prod".to_string()),
         ("X-User-Region", "CN".to_string()),
         // 2027-01-01 MITM 实抓官方 3.4.46 补齐的头。
@@ -794,7 +701,7 @@ pub fn build_v3_body(
     put("locale", json!("zh-cn"));
     put("language_settings", json!("zh-cn"));
     put("environment_context", json!(""));
-    put("os_version", json!(device_profile().os_version));
+    put("os_version", json!(platform::client_os_version()));
     put("available_commands", json!(null));
     put("actived_environments", json!(""));
     put("supported_environments", json!(""));

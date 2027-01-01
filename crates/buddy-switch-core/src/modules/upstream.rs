@@ -762,12 +762,12 @@ impl UpstreamClient {
         }
         let url = format!("{}/v2/plugin/auth/token/refresh", api_base_for(region));
         let mut headers = common_headers(region);
-        if region == Region::Cn {
-            let ua = self
-                .resolve_chat_ua(region)
-                .unwrap_or_else(|_| CLIENT_UA.to_string());
-            headers.insert("User-Agent".to_string(), ua);
-        }
+        // 官方日志实证：CN 与 Global 的 refresh 都使用客户端统一 UA，此前 Global 回落到
+        // `CLI/2.63.2 CodeBuddy/2.63.2` 造成严重身份矛盾。
+        let ua = self
+            .resolve_chat_ua(region)
+            .unwrap_or_else(|_| CLIENT_UA.to_string());
+        headers.insert("User-Agent".to_string(), ua);
         headers.insert("X-Refresh-Token".to_string(), refresh_token);
         // ⚠️ **此值出处不明，且与外部实测记录冲突 —— 改动前必须先抓包确认。**
         //
@@ -787,7 +787,10 @@ impl UpstreamClient {
         // 但两端取值不同意味着**必有一端不像官方客户端** —— 需要一次抓包定案。
         // 定案前不要「顺手对齐」成 `plugin`：那是拿未验证的第三方结论
         // 替换另一个未验证的取值，风险对等而收益不明。
-        headers.insert("X-Auth-Refresh-Source".to_string(), "workbuddy".to_string());
+        headers.insert("X-Auth-Refresh-Source".to_string(), "plugin".to_string());
+        if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+            headers.insert("X-Device-Token".to_string(), token);
+        }
         if let Some(eid) =
             account::get_str(acc, "enterpriseId").or_else(|| account::get_str(acc, "enterprise_id"))
         {

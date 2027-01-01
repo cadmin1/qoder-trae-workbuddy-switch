@@ -53,6 +53,7 @@ use crate::modules::trae::model_list::{
     parse_context_window_tokens, ClientModel, ClientModelGroup, ThinkingSupport,
 };
 use crate::modules::trae::paths;
+use crate::modules::trae::platform;
 use crate::modules::trae::variant::TraeVariant;
 use crate::modules::trae::{store, versions, TRAE_OAUTH_APP_ID};
 
@@ -832,7 +833,8 @@ fn build_headers(jwt_value: &str, device_id: &str, machine_id: &str) -> Vec<(Str
         ("user-agent".into(), "TraeClient/TTNet".into()),
         ("x-agent-host-type".into(), "0".into()),
         ("x-app-id".into(), TRAE_OAUTH_APP_ID.into()),
-        ("x-app-version".into(), "default".into()),
+        // 官方实抓（2027-01-01）：x-app-version 是真版本而非 "default"。
+        ("x-app-version".into(), versions::list_ide_version()),
         (
             "x-app-version-code".into(),
             versions::list_ide_version_code(),
@@ -843,10 +845,18 @@ fn build_headers(jwt_value: &str, device_id: &str, machine_id: &str) -> Vec<(Str
             "x-custom-trace-id".into(),
             uuid::Uuid::new_v4().simple().to_string(),
         ),
-        ("x-device-brand".into(), "MacBookPro18,3".into()),
-        ("x-device-cpu".into(), "Apple".into()),
+        // 设备平台与真实系统一致：此前写死 Mac（MacBookPro18,3 / Apple / macOS），
+        // 与 Windows 聊天路径共用同一 device_id 构成多设备画像冲突。
+        ("x-device-brand".into(), platform::client_device_brand()),
+        (
+            "x-device-cpu".into(),
+            if cfg!(target_os = "windows") { "Intel".into() } else { "Apple".into() },
+        ),
         ("x-device-id".into(), device_id.to_string()),
-        ("x-device-type".into(), "mac".into()),
+        (
+            "x-device-type".into(),
+            if cfg!(target_os = "windows") { "windows".into() } else { "mac".into() },
+        ),
         ("x-ide-token".into(), token),
         ("x-ide-version".into(), versions::list_ide_version()),
         (
@@ -856,7 +866,8 @@ fn build_headers(jwt_value: &str, device_id: &str, machine_id: &str) -> Vec<(Str
         ("x-ide-version-type".into(), "stable".into()),
         ("x-lgw-req-sdk-type".into(), "3".into()),
         ("x-machine-id".into(), machine_id.to_string()),
-        ("x-os-version".into(), "macOS 27.0.1".into()),
+        ("x-os-version".into(), platform::client_os_version()),
+        ("x-requested-at-ms".into(), chrono::Utc::now().timestamp_millis().to_string()),
         ("package-type".into(), "stable_cn".into()),
         (
             "x-request-id".into(),
@@ -1039,8 +1050,8 @@ mod tests {
     fn version_constants_are_pinned() {
         // 改了默认值必须是有意的（客户端升级后重新抓包），不是顺手美化。
         // ★ issue #154 C03：断言移到 `versions`（单点定义），这里只确认本模块用的是那一份。
-        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION, "3.4.4");
-        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION_CODE, "20260924");
+        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION, "3.4.46");
+        assert_eq!(versions::DEFAULT_LIST_IDE_VERSION_CODE, "20261224");
     }
 
     /// ★ issue #154 B02：function 全集必须对得上审计的 14 个，且顺序稳定（定义顺序即输出顺序）。

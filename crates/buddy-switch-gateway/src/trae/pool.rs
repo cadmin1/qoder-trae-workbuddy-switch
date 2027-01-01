@@ -398,8 +398,14 @@ pub fn classify_solo(code: i64, message: &str) -> TraeErrKind {
     if code == 1005 || lower.contains("plan") {
         return TraeErrKind::PlanLimit;
     }
-    // 模型配置为空是**模型**问题而非账号问题，冷却账号没有意义。
-    if code == 4001 || lower.contains("model config is empty") {
+    // 模型配置为空 / 不存在是**模型**问题而非账号问题，冷却账号没有意义。
+    // 2027-01-01 实测：`4023 model config not found for deepseek-v4.1-flash-1214` 曾被漏掉，
+    // 落进 Business 兜底 → SoftRate → 对外 429 并冷却账号（官方客户端同号其实正常）。
+    if code == 4001
+        || code == 4023
+        || lower.contains("model config is empty")
+        || lower.contains("model config not found")
+    {
         return TraeErrKind::None;
     }
     // ★ 调用方请求体非法：工具定义不是 `type: object` 的 JSON Schema。
@@ -1693,6 +1699,11 @@ mod tests {
         assert_eq!(classify_solo(1005, ""), TraeErrKind::PlanLimit);
         // 4001 是模型配置问题，不该冷却账号。
         assert_eq!(classify_solo(4001, ""), TraeErrKind::None);
+        assert_eq!(
+            classify_solo(4023, "model config not found for deepseek-v4.1-flash-1214"),
+            TraeErrKind::None,
+            "4023 模型配置不存在不得判为 429 限流冷却账号"
+        );
         assert_eq!(classify_solo(0, "model config is empty"), TraeErrKind::None);
         // ★ 4027 是**调用方**请求体非法（工具定义不是 type: object 的 JSON Schema），
         //   既不是限流也不是账号问题：归 `BadRequest`，对外 400 且不冷却。
