@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux-2ea043" />
-  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/cadmin1/qoder-trae-workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
   <a href="./LICENSE"><img alt="许可" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-PolyForm%20Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/cadmin1/qoder-trae-workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -55,6 +55,7 @@
 - **界面数据实时刷新**：账号池状态 15s 轮询 + 窗口聚焦刷新；限流台账 30s 静默轮询；冷却徽标按秒刷新。
 - **删除真正生效**：WorkBuddy / Trae / Qoder 回收站清空、网关请求日志与运行时日志清理失败会如实报错，不再出现「提示删除成功但实际没删」。
 - **请求差异对比代理**：`scripts/request-diff-proxy/` 提供本地 MITM 代理与逐字段 diff 工具，用于对比官方客户端与网关出站请求（仅用于本机排障）。
+- **程序内更新与赞赏信息**：更新源改为本仓库 `cadmin1/qoder-trae-workbuddy-switch`（无签名包时引导到发布页下载）；移除原作者的微信 / 支付宝收款码、爱发电链接与启动打赏引导，改为「关于本程序」弹层（本仓库与原版仓库署名）。
 
 
 ## 界面预览
@@ -206,10 +207,10 @@ flowchart TB
 
 | 形态 | 获取方式 | 说明 |
 | --- | --- | --- |
-| **桌面 App** | [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) 下载安装包 | Tauri 打包，推荐日常使用 |
-| **webui** | [Releases 的 CLI 裸二进制](docs/guides/LINUX-WEBUI-FALLBACK.md)或从源码构建（见下） | 与桌面 App 同一份前端产物，走本地 HTTP 通道 |
-| **Docker** | 拉预构建镜像 `ghcr.io/nextagentx/buddy-switch`（amd64 / arm64） | 容器内是 **headless 服务端**（webui + API 网关），**不是**桌面切换器；见 [Docker 部署](docs/guides/DOCKER.md) |
-| **在线演示** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | 只读演示，账号与用量均为虚构数据 |
+| **桌面 App** | [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) 下载 `buddy-switch-rust.exe` | Tauri 打包的**免安装**可执行文件，推荐日常使用 |
+| **webui** | [Releases 的 `buddy-switch-win32-x64.exe`](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) 或从源码构建（见下） | 与桌面 App 同一份前端产物，走本地 HTTP 通道，同样免安装 |
+| **Docker** | 上游镜像 `ghcr.io/nextagentx/buddy-switch`（本 fork 未发布镜像） | 容器内是 **headless 服务端**（webui + API 网关），**不是**桌面切换器；见 [Docker 部署](docs/guides/DOCKER.md) |
+| **在线演示** | [上游 GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/)（本 fork 未部署） | 只读演示，账号与用量均为虚构数据 |
 
 > Linux 上若桌面「创建密钥」弹窗无响应，可改用 [本机 WebUI 备用方案](docs/guides/LINUX-WEBUI-FALLBACK.md)。
 >
@@ -219,16 +220,14 @@ flowchart TB
 
 ## 快速开始
 
-**桌面 App**：从 Releases 下载对应平台的安装包。
+**桌面 App / CLI（Windows x64，免安装绿色版）**：从 [Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) 下载后直接运行，无需安装程序。
 
-| 平台 | 安装包 | 安装 |
+| 文件 | 形态 | 用法 |
 | --- | --- | --- |
-| macOS Apple Silicon（arm64） | `BuddySwitch_<版本>_aarch64.dmg` | 打开 DMG，把 `BuddySwitch.app` 拖进「应用程序」 |
-| macOS Intel（x86_64） | `BuddySwitch_<版本>_x86_64.dmg` | 同上 |
-| Windows x64 | `BuddySwitch_<版本>_x64-setup.exe` | 运行安装程序 |
-| Linux x64 | `BuddySwitch_<版本>_amd64.deb` / `.AppImage` | 装 `.deb`，或给 AppImage 加执行权限后直接运行 |
+| `buddy-switch-rust.exe` | 桌面 App（Tauri 原生窗口 + 托盘） | 双击运行，前端已嵌入，免安装 |
+| `buddy-switch-win32-x64.exe` | CLI / 服务端（webui） | 命令行运行 `buddy-switch` 或 `buddy-switch serve`，浏览器访问 `127.0.0.1:57890` |
 
-> **下错了？** Release 资产列表里还有 `buddy-switch-cli-*` 文件，那是 **webui 形态的命令行程序**（裸二进制），**不是安装包**。它的特征是没有扩展名、30 MB 上下，下载后双击打不开（下载过程会丢掉执行位）—— 要用它得先 `chmod +x`，见 [本机 WebUI 备用方案](docs/guides/LINUX-WEBUI-FALLBACK.md)。桌面 App 一定带 `.dmg` / `-setup.exe` / `.deb` / `.AppImage` 扩展名。
+> 本 fork 的 Release 目前只提供 Windows x64 免安装可执行文件（未签名，首次运行可能触发 SmartScreen 提示，点「更多信息 → 仍要运行」即可）。账号与配置默认存放在 `~/.buddy-switch`（可用 `BUDDY_SWITCH_HOME` 指向便携目录）。macOS / Linux 安装包与原版 Docker 镜像由上游仓库提供。
 
 **webui（源码构建）**：前端产物在**编译期**被服务端嵌入（`rust-embed`），所以顺序不能反。
 

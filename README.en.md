@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-2ea043" />
-  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=Latest" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/cadmin1/qoder-trae-workbuddy-switch?label=Latest" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-PolyForm_Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/cadmin1/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/cadmin1/qoder-trae-workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -57,6 +57,7 @@ Built on top of the original project:
 - **Real-time UI data**: account-pool status polls every 15s and refreshes on focus; rate-limit ledger polls silently every 30s; cooldown badges tick every second.
 - **Deletes that really delete**: trash clearing for WorkBuddy / Trae / Qoder, gateway request logs and runtime logs now report failures instead of claiming success.
 - **Request diff proxy**: `scripts/request-diff-proxy/` provides a local MITM proxy and field-by-field diff tool for comparing official-client and gateway traffic (local troubleshooting only).
+- **In-app update source & sponsorship**: update checks point to this repository `cadmin1/qoder-trae-workbuddy-switch` (unsigned builds link to the release page for manual download). The original author's WeChat / Alipay QR codes, Afdian link and launch donate prompt were removed and replaced with an "About" dialog crediting both this fork and the upstream repository.
 
 
 ## Screenshots
@@ -208,10 +209,10 @@ flowchart TB
 
 | Form | How to get it | Notes |
 | --- | --- | --- |
-| **Desktop app** | Download from [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; recommended for daily use |
-| **webui** | [CLI binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP |
-| **Docker** | Pull the prebuilt image `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
-| **Online demo** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | Read-only demo; accounts and usage are fictional |
+| **Desktop app** | Download `buddy-switch-rust.exe` from [GitHub Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) | Portable Tauri executable (no installer); recommended for daily use |
+| **webui** | [`buddy-switch-win32-x64.exe` from Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP; portable as well |
+| **Docker** | Upstream image `ghcr.io/nextagentx/buddy-switch` (not published by this fork) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
+| **Online demo** | [Upstream GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) (not deployed by this fork) | Read-only demo; accounts and usage are fictional |
 
 > Linux desktop **Create API Key** dialog not showing? See the [local WebUI fallback guide](docs/guides/LINUX-WEBUI-FALLBACK.md) (Chinese).
 >
@@ -221,16 +222,14 @@ flowchart TB
 
 ## Quick start
 
-**Desktop app**: download the installer for your platform from Releases.
+**Desktop app / CLI (Windows x64, portable)**: download from [Releases](https://github.com/cadmin1/qoder-trae-workbuddy-switch/releases/latest) and run directly — no installer required.
 
-| Platform | Installer | Install |
+| File | Form | How to use |
 | --- | --- | --- |
-| macOS Apple Silicon (arm64) | `BuddySwitch_<version>_aarch64.dmg` | Open the DMG, drag `BuddySwitch.app` into Applications |
-| macOS Intel (x86_64) | `BuddySwitch_<version>_x86_64.dmg` | Same as above |
-| Windows x64 | `BuddySwitch_<version>_x64-setup.exe` | Run the installer |
-| Linux x64 | `BuddySwitch_<version>_amd64.deb` / `.AppImage` | Install the `.deb`, or make the AppImage executable and run it |
+| `buddy-switch-rust.exe` | Desktop app (Tauri window + tray) | Double-click; frontend is embedded, no install needed |
+| `buddy-switch-win32-x64.exe` | CLI / server (webui) | Run `buddy-switch` or `buddy-switch serve` in a terminal, then open `127.0.0.1:57890` |
 
-> **Picked the wrong file?** The release also ships `buddy-switch-cli-*` — those are the **command-line (webui) binaries**, **not installers**. They have no extension and are ~30 MB; double-clicking does nothing (the download drops the execute bit). To use one, `chmod +x` it first — see [local WebUI fallback](docs/guides/LINUX-WEBUI-FALLBACK.md). Desktop installers always carry a `.dmg` / `-setup.exe` / `.deb` / `.AppImage` extension.
+> This fork's Releases currently provide Windows x64 portable executables only (unsigned; SmartScreen may warn on first run — choose "More info → Run anyway"). Accounts and config live in `~/.buddy-switch` by default (set `BUDDY_SWITCH_HOME` for a portable folder). macOS / Linux installers and the upstream Docker image are provided by the upstream repository.
 
 **webui (build from source)**: the frontend bundle is embedded into the server **at compile time** (`rust-embed`), so the order matters.
 
