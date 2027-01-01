@@ -43,7 +43,10 @@ pub const DEFAULT_APP_VERSION: &str = "0.1.45";
 /// agent v3（`create_agent_task`）出站 IDE 版本回落常量（issue #347 第三轮）。
 pub const DEFAULT_V3_IDE_VERSION: &str = "3.4.46";
 /// agent v3 出站配套版本码回落常量。
-pub const DEFAULT_V3_IDE_VERSION_CODE: &str = "20260212";
+/// 2027-01-01 MITM 实抓官方 3.4.46：`x-ide-version-code: 20261224`。
+/// 该值不在本机任何安装清单里（`ai-completion` 的 20260212 / `product.json`
+/// 的 20250325 都比它旧），只能以官方实抓值为兜底常量。
+pub const DEFAULT_V3_IDE_VERSION_CODE: &str = "20261224";
 
 /// 环境变量名：网关 chat / catalog 的 IDE 版本。
 pub const ENV_IDE_VERSION: &str = "BUDDY_SWITCH_TRAE_IDE_VERSION";

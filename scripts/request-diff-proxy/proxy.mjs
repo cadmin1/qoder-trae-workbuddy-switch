@@ -252,7 +252,6 @@ function handleCaptureAndProxy({ req, res, body, targetHost, targetPort, scheme 
       path: req.url,
       headers,
       servername: net.isIP(targetHost) ? undefined : targetHost,
-      ca: CA_CERT,
     },
     (upstreamRes) => {
       const previewChunks = [];
@@ -356,6 +355,7 @@ plainServer.on("connect", (req, clientSocket, head) => {
   const targetHost = hostname;
   if (!shouldIntercept(targetHost)) {
     // 不在抓包范围：纯隧道透传（不解密、不记录）。
+    console.log(`[${SOURCE}] TUNNEL ${targetHost}:${targetPort}`);
     const upstream = net.connect(targetPort, targetHost, () => {
       clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (head && head.length) upstream.write(head);

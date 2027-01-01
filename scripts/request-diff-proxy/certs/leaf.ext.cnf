@@ -1,0 +1,6 @@
+basicConstraints=CA:FALSE
+keyUsage=digitalSignature,keyEncipherment
+extendedKeyUsage=serverAuth
+subjectAltName=DNS:localhost,IP:127.0.0.1,DNS:*.workbuddy.cn,DNS:workbuddy.cn,DNS:*.workbuddy.ai,DNS:workbuddy.ai,DNS:*.codebuddy.cn,DNS:codebuddy.cn,DNS:*.codebuddy.ai,DNS:codebuddy.ai,DNS:*.trae.com.cn,DNS:trae.com.cn,DNS:*.trae.cn,DNS:trae.cn,DNS:*.mchost.guru,DNS:mchost.guru,DNS:*.trae.ai,DNS:trae.ai,DNS:*.traeapi.us,DNS:traeapi.us,DNS:*.zijieapi.com,DNS:zijieapi.com,DNS:*.byteintl.net,DNS:byteintl.net,DNS:*.bytedance.net,DNS:bytedance.net,DNS:*.volces.com,DNS:volces.com,DNS:*.volcengine.com,DNS:volcengine.com
+subjectKeyIdentifier=hash
+authorityKeyIdentifier=keyid,issuer
