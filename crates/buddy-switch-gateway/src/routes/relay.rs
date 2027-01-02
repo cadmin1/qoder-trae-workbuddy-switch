@@ -83,6 +83,22 @@ impl BizMethod {
     }
 }
 
+/// 入口的**回程协议**（跨作用域降级据此把目标的 OpenAI SSE 转回入口自己的事件流）。
+///
+/// 三种入口（chat / messages / responses）的**出站请求**都已是 OpenAI 形态，因此
+/// 发给目标作用域不需要转换；差别只在**回程**。`Chat` 原样透传即可；`Anthropic` /
+/// `Responses` 用各自的协议转换器把目标产出的 chat SSE 转回入口事件流 ——
+/// 转换器与入口同源（`AnthropicSseStream` / `ResponsesSseStream`），不存在第二份实现。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelayProtocol {
+    /// `/v1/chat/completions`：目标响应原样透传。
+    Chat,
+    /// `/v1/messages`：目标响应经 [`crate::protocol::anthropic::AnthropicSseStream`] 转回。
+    Anthropic,
+    /// `/v1/responses`：目标响应经 [`crate::protocol::responses::ResponsesSseStream`] 转回。
+    Responses,
+}
+
 /// 本轮中继的输入。
 ///
 /// `Clone` 是**降级循环**要的：每一跳都要一份把 `model` / `prepared_body` 换掉的副本，
@@ -94,7 +110,7 @@ pub struct RelayRequest {
     pub region: Region,
     /// ★ **协议类型**（P12 T03 新增）。
     pub kind: RelayKind,
-    /// 入口是不是 **OpenAI 形态**（`/v1/chat/completions`）。
+    /// 入口的**回程协议**。
     ///
     /// ## 为什么跨作用域降级要看它
     /// 目标产品线的入口**只吃 OpenAI body、只吐 OpenAI SSE**。而 `/v1/messages`
@@ -103,8 +119,21 @@ pub struct RelayRequest {
     ///
     /// `prepared_body` 在三种入口下都是 OpenAI 形态（Anthropic / Responses 在进中继前
     /// 已转换），所以**发出去**没问题；问题在**回来的响应格式**。
-    /// ⇒ 非 OpenAI 入口只允许同作用域降级。
-    pub openai_shape: bool,
+    ///
+    /// 2027-01-02 起：非 Chat 入口的跨作用域降级**不再跳过**，而是在成功后把目标的
+    /// OpenAI SSE **转回入口自己的协议**（Anthropic / Responses 的转换器本来就是
+    /// 「上游 chat SSE → 入口事件流」的双向实现，直接复用）。此前「非 OpenAI 入口
+    /// 只允许同作用域降级」的限制，正是 Codex（`/v1/responses`）配了 `wb-cn` 备选
+    /// 却从不触发的根因（用户报障：降级链跨区域不生效）。
+    pub protocol: RelayProtocol,
+    /// Responses 入口声明的 **custom（freeform）工具名**。
+    ///
+    /// 仅 [`RelayProtocol::Responses`] 使用：跨作用域降级把目标的 chat SSE 转回
+    /// Responses 事件流时，命中的工具调用要还原成 `custom_tool_call` 而不是
+    /// `function_call` —— 这个名单只有入口层知道（从 Responses body 的 `tools`
+    /// 里取），中继层拿不到，所以由入口随请求带进来。`None` = 非 Responses 入口
+    /// 或入口没有 custom 工具（按空集处理，行为与普通 function call 一致）。
+    pub responses_custom: Option<std::sync::Arc<std::collections::HashSet<String>>>,
     /// 客户端声明的模型名（原样，仅用于冷却与账本）。
     pub model: String,
     /// 已由 [`outbound::prepare_outbound_body`] 处理过的请求体。
@@ -566,15 +595,6 @@ async fn relay_hops(
             //   2. **跨平台**（`wb-cn` → `trae-cn`）：需要换 relay。暂不支持，且**不静默**：
             //      记进 `skipped` 并在卡片上显示原因，否则用户配了链却等不到降级。
             if target.crosses_scope(scope) {
-                // 非 OpenAI 入口不能跨作用域：目标产品线只吐 OpenAI SSE，
-                // Anthropic / Responses 的客户端解析不了（详见 `openai_shape` 的文档）。
-                if !request.openai_shape {
-                    skipped.push((
-                        format!("{}:{}", target.scope_or(scope).as_str(), target.model),
-                        "cross_scope_openai_only",
-                    ));
-                    continue;
-                }
                 let target_scope = target.scope_or(scope);
                 // 目标平台在当前构建里不可用（变体缺失）⇒ 跳过，不发请求。
                 if !crate::routes::cross::is_reachable(target_scope) {
@@ -592,13 +612,17 @@ async fn relay_hops(
                 if !crate::model_route::body_has_model(&body) {
                     break;
                 }
-                let mut hop_body_bytes = body.clone().into_bytes();
                 // 改模型名：跨平台时 body 里的 `model` 必须是**目标作用域**的模型名。
-                hop_body_bytes = crate::model_route::rewrite_body_model(
-                    &String::from_utf8_lossy(&hop_body_bytes),
-                    &target.model,
-                )
-                .into_bytes();
+                let mut hop_body =
+                    crate::model_route::rewrite_body_model(&body, &target.model);
+                // 非 Chat 入口（Anthropic / Responses）：强制目标**流式**返回 —— 协议转换器
+                // 吃的是 chat SSE；非流式的 JSON chat completion 没有等价转换路径。
+                // 入口原本要流式的，这里不动；要非流式的，由下面的转换层聚合成入口自己的
+                // JSON 形状（与入口非流式路径同一套聚合实现）。
+                let inbound_wants_stream = body_stream_flag(&hop_body);
+                if !matches!(request.protocol, RelayProtocol::Chat) && !inbound_wants_stream {
+                    hop_body = force_stream_true(&hop_body);
+                }
                 // ★ `Box::pin` 是**编译期**要求：`relay_on_scope` → 目标平台入口 → 它们的
                 //   relay 与本函数同型，编译器无法证明不递归（async fn 的 future 大小必须
                 //   在编译期确定）。
@@ -612,12 +636,31 @@ async fn relay_hops(
                     // 入口的 headers 不在 `RelayRequest` 里（它只带归属域与 body）。
                     // 跨平台降级不依赖入口的会话头：目标产品线用自己的粘性键。
                     axum::http::HeaderMap::new(),
-                    axum::body::Bytes::from(hop_body_bytes),
+                    axum::body::Bytes::from(hop_body),
                     None,
                 ))
                 .await;
 
                 if response.status().is_success() {
+                    // ★ 非 Chat 入口：把目标的 OpenAI 响应**转回入口自己的协议**
+                    //   （Anthropic 事件流 / Responses 事件流 / 聚合 JSON）。
+                    //   直接透传会让客户端解析失败 —— 那比不降级更糟。
+                    let converted = match request.protocol {
+                        RelayProtocol::Chat => response,
+                        RelayProtocol::Anthropic => {
+                            convert_cross_to_anthropic(response, &target.model, inbound_wants_stream)
+                                .await
+                        }
+                        RelayProtocol::Responses => {
+                            convert_cross_to_responses(
+                                response,
+                                &target.model,
+                                request.responses_custom.clone(),
+                                inbound_wants_stream,
+                            )
+                            .await
+                        }
+                    };
                     if hop > 0 {
                         crate::model_fallback::record_event(crate::model_fallback::FallbackEvent {
                             scope: scope.as_str().to_string(),
@@ -632,7 +675,7 @@ async fn relay_hops(
                             result: "degraded",
                         });
                     }
-                    let mut response = response;
+                    let mut response = converted;
                     if hop > 0 {
                         if let Some(trigger) = reason {
                             crate::routes::relay::apply_fallback_headers(
@@ -878,6 +921,102 @@ fn fallback_scope(region: Region) -> buddy_switch_core::modules::product::Scope 
         Region::Cn => Scope::WbCn,
         Region::Global => Scope::WbGlobal,
     }
+}
+
+/// 读取 chat 形态请求体里的 `stream` 声明（缺省 `false`，与各入口的缺省口径一致）。
+///
+/// 跨作用域降级用它记住「入口原本要不要流式」：非 Chat 入口会先把目标 body 强制成
+/// 流式（协议转换器吃 SSE），转换层再按这个标志决定「转事件流」还是「聚合成 JSON」。
+fn body_stream_flag(body: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| value.get("stream").and_then(|flag| flag.as_bool()))
+        .unwrap_or(false)
+}
+
+/// 把 chat 形态请求体的 `stream` 字段强制改成 `true`（其余字段原样保留）。
+///
+/// 解析失败时原样返回 —— 改写不成立就让请求按原样走，不新增失败点。
+fn force_stream_true(body: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(body) else {
+        return body.to_string();
+    };
+    let Some(object) = value.as_object_mut() else {
+        return body.to_string();
+    };
+    object.insert("stream".to_string(), serde_json::Value::Bool(true));
+    serde_json::to_string(&value).unwrap_or_else(|_| body.to_string())
+}
+
+/// 判断响应是不是 SSE（`text/event-stream`）。
+fn response_is_sse(response: &axum::response::Response) -> bool {
+    response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("text/event-stream"))
+}
+
+/// 读取 axum 响应的完整正文（跨作用域目标的非流式聚合用）。
+///
+/// 上限取网关自身的 `max_body_mb`（默认 64MB）同一量级：聚合本来就是整份读入的语义。
+async fn axum_body_text(response: axum::response::Response) -> String {
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024)
+        .await
+        .unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// 把跨作用域目标的 OpenAI 响应**转回 Anthropic 协议**（`/v1/messages` 降级专用）。
+///
+/// - 目标流式返回（`inbound_wants_stream = true` 时我们强制过 `stream:true`）⇒
+///   用与入口**同一份** `AnthropicSseStream` 转成 Anthropic 事件流；
+/// - 聚合失败兜不到的场景只有一种：目标没按流式回（理论上不会发生，`stream:true`
+///   已在 body 里强制）⇒ 此时按 JSON 形状聚合兜底。
+async fn convert_cross_to_anthropic(
+    response: axum::response::Response,
+    model: &str,
+    inbound_wants_stream: bool,
+) -> axum::response::Response {
+    if inbound_wants_stream && response_is_sse(&response) {
+        let stream = response.into_body().into_data_stream();
+        return crate::routes::sse_response(crate::protocol::anthropic::AnthropicSseStream::new(
+            stream,
+            model.to_string(),
+        ));
+    }
+    let text = axum_body_text(response).await;
+    let message = crate::protocol::anthropic::aggregate_message(&text, model);
+    crate::routes::json_response(axum::http::StatusCode::OK, message)
+}
+
+/// 把跨作用域目标的 OpenAI 响应**转回 Responses 协议**（`/v1/responses` 降级专用）。
+///
+/// - 流式 ⇒ `ResponsesSseStream`（与入口同一份转换器；custom 工具名单由入口随
+///   [`RelayRequest::responses_custom`] 带进来，缺省按空集处理 —— custom 调用会降级成
+///   普通 `function_call` 事件，功能不丢、形状退化）；
+/// - 非流式 ⇒ 聚合 chat SSE 后经 `to_response_object` 产出 Responses JSON（与入口
+///   非流式路径同一套实现）。
+async fn convert_cross_to_responses(
+    response: axum::response::Response,
+    model: &str,
+    custom: Option<std::sync::Arc<std::collections::HashSet<String>>>,
+    inbound_wants_stream: bool,
+) -> axum::response::Response {
+    let custom = custom.unwrap_or_default();
+    if inbound_wants_stream && response_is_sse(&response) {
+        let stream = response.into_body().into_data_stream();
+        return crate::routes::sse_response(crate::protocol::responses::ResponsesSseStream::new(
+            stream,
+            model.to_string(),
+            custom,
+        ));
+    }
+    let text = axum_body_text(response).await;
+    let accumulator = crate::protocol::openai::CompletionAccumulator::from_sse(&text);
+    let object =
+        crate::protocol::responses::to_response_object(&accumulator, model, custom.as_ref());
+    crate::routes::json_response(axum::http::StatusCode::OK, object)
 }
 
 /// 这一跳**该不该跳过**（跳过 = 一次上游请求都不发）。
@@ -1637,10 +1776,15 @@ async fn relay_once(
                 // ## 为什么必须做（否则账号会被白白判死）
                 //
                 // `SessionDead` 走 `note_session_dead`（`pool/entry.rs:785`），累计到
-                // `session_dead_threshold` 就 `disable()` —— 账号**永久禁用**，只能靠人工恢复
-                // （`pool/mod.rs:1480-1500` 记录了「界面找不到出口」的 issue #26）。
+                // `session_dead_threshold` 就 `disable()` —— 账号**永久禁用**，只能靠人工恢复。
                 // 而很多 401 只是 **access_token 过期**：refresh 一次就能继续用。
                 // 不刷新直接换号，等于把「一个过期的 token」升级成「一个被禁用的账号」。
+                //
+                // ★ 2027-01-02 扩到 `AuthRejected`：401「Session has been revoked」有两类成因
+                //   —— ① 本机客户端刚刚轮换了同一账号的令牌族（本侧持有的是上一代）；
+                //   ② 会话族真被吊销。① 用刷新（内部先做持有者回捕）一次就能救回，
+                //   把它和 `SessionDead` 一样先试一次刷新，救不回再走冷却/禁用，
+                //   用户就不用反复手动重新登录（实测 CN 账号反复「登录态失效」的高频场景）。
                 //
                 // ## 成功判据
                 //
@@ -1650,7 +1794,10 @@ async fn relay_once(
                 // 失败 ⇒ 继续走原来的失败处置（冷却 / 三振），行为与改造前一致。
                 let mut refreshed_retry = false;
                 if !uid.is_empty()
-                    && matches!(event, UpstreamEvent::SessionDead)
+                    && matches!(
+                        event,
+                        UpstreamEvent::SessionDead | UpstreamEvent::AuthRejected
+                    )
                     && !refreshed_uids.contains(&uid)
                 {
                     refreshed_uids.insert(uid.clone());
@@ -3352,7 +3499,8 @@ mod tests {
 
     fn relay_request(conversation_id: Option<&str>, model: &str, region: Region) -> RelayRequest {
         RelayRequest {
-            openai_shape: false,
+            protocol: RelayProtocol::Chat,
+            responses_custom: None,
             region,
             // 既有测试全部针对 **LLM** 路径 ⇒ 行为必须与加 `kind` 之前**逐字相同**。
             kind: RelayKind::Llm,

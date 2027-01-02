@@ -142,7 +142,9 @@ pub async fn biz_for_region(
     let outcome = relay::relay(
         &state,
         RelayRequest {
-            openai_shape: false,
+            // 业务请求不做协议转换（没有模型概念，也不会跨作用域降级）。
+            protocol: relay::RelayProtocol::Chat,
+            responses_custom: None,
             region,
             kind: RelayKind::Biz {
                 path: full_path.clone(),

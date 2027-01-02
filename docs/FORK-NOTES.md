@@ -63,6 +63,14 @@
 - **移除原作者赞赏入口**：删除微信 / 支付宝收款码图片、爱发电主页链接、第三次启动自动弹出的打赏引导，以及升级弹窗里的「支持作者」收款码卡；改为侧栏 / 设置抽屉的「关于本程序」弹层，注明本程序为 `cadmin1` 基于 NextAgentX 原版的二次修改版，并提供本仓库与原版仓库链接（保留署名）。
 - 构建门禁同步改为断言「程序内无赞赏/收款码残留 + 更新源指向 cadmin1 + 无签名包走发布页下载」。
 
+### 10. 模型限流识别与跨区域降级修复（2027-01-02）
+
+- **国际版「模型繁忙」（`14003`）不再误冷整号**：`14003` / `SWITCH_MODEL` 纳入模型级限流标记。此前 Global `{"code":14003,"msg":"too many requests","displayMsg":"模型繁忙，请换模型或稍后重试"}` 被判成**账号级** 429，把整个账号软冷却最长 15 分钟 —— 界面表现为「一个模型限流，账号池里整个账号都不可用、其余模型也被跳过」。
+- **冷却对齐上游 `retry_after`**：`14003` 的响应体带 `"retry_policy":{"retry":true,"retry_after":30}`，现在解析为第三档冷却依据（结构化墙钟 > 文案声明 > `retry_after`），冷却 30 秒后按半开探针自动恢复，不再押 15 分钟。
+- **跨区域降级支持全部三种入口**：此前 Anthropic（`/v1/messages`）与 Responses（`/v1/responses`，即 Codex）入口的跨作用域备选会被 `cross_scope_openai_only` 直接跳过 —— Codex 配了 `wb-cn` 备选却从不触发。现在 `RelayRequest` 携带回程协议（`RelayProtocol::Chat/Anthropic/Responses`），跨作用域降级成功后把目标的 OpenAI SSE **转回入口自己的协议**（复用入口同一份 `AnthropicSseStream` / `ResponsesSseStream` 转换器，custom 工具名单随请求透传），非流式入口在转换层聚合。
+- **网关 401 先刷新再判死**：`AuthRejected`（含「Session has been revoked」）与 `SessionDead` 一样先尝试刷新凭证一次（内部先做本机持有者回捕）——「本机客户端刚轮换了令牌族」的场景可自动救回，不再直接把账号标成需重新登录；真被吊销的会话族仍会如实进入 `needs_relogin`。
+- 说明：模型级冷却到期后由「半开 + 单探针」验证恢复是**设计行为**（防止整批请求同时撞同一堵墙）；全池都不可用时挑「最早解冻」的号强试一次也是兜底设计。本次修复消除的是「模型繁忙被误判成账号级限流」这个把好号整号冷却的根因。
+
 ## 构建与产物
 
 - 编译踩坑记录（Windows / MSVC / vendored OpenSSL / GitHub Actions / 测试隔离等）见 [docs/FORK-BUILD-NOTES.md](FORK-BUILD-NOTES.md)。

@@ -590,7 +590,8 @@ async fn run(
     relay::relay(
         state,
         RelayRequest {
-            openai_shape: true,
+            protocol: relay::RelayProtocol::Chat,
+            responses_custom: None,
             region,
             kind: RelayKind::Llm,
             model: model.to_string(),

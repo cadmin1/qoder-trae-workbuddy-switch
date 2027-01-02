@@ -185,6 +185,7 @@ pub async fn responses_for_region(
         inbound_request_id.as_deref(),
         trace_id.clone(),
         key_ref,
+        responses_custom.clone(),
     )
     .await;
 
@@ -219,6 +220,7 @@ pub async fn responses_for_region(
                 inbound_request_id.as_deref(),
                 trace_id,
                 key_ref,
+                responses_custom.clone(),
             )
             .await;
         }
@@ -370,6 +372,7 @@ pub async fn responses_for_region(
                     let model = model.clone();
                     let key = key.clone();
                     let mut meta = meta.clone();
+                    let responses_custom = responses_custom.clone();
                     upstream_body["model"] = Value::String(model.clone());
                     Some(codex_continuation::retry(
                         upstream_body,
@@ -389,6 +392,7 @@ pub async fn responses_for_region(
                                 id.as_deref(),
                                 trace,
                                 key.as_deref(),
+                                responses_custom.clone(),
                             )
                             .await
                             .ok()?;
@@ -654,6 +658,9 @@ async fn run(
     trace_id: Option<String>,
     // ★ issue #76：调用方的 API Key（`None` = 无 Key 的本地/测试调用 ⇒ 不判配额、不记账）。
     key: Option<&crate::apikey::KeyActor>,
+    // ★ 跨作用域降级的协议回转要它（见 `RelayRequest::responses_custom`）：custom（freeform）
+    //   工具名只有入口层知道，随请求带给中继层，降级到别的产品线时还原 `custom_tool_call`。
+    responses_custom: std::sync::Arc<std::collections::HashSet<String>>,
 ) -> Result<RelayOutcome, relay::RelayFailure> {
     let prepared = relay::prepare_body(
         state,
@@ -669,7 +676,8 @@ async fn run(
     relay::relay(
         state,
         RelayRequest {
-            openai_shape: false,
+            protocol: relay::RelayProtocol::Responses,
+            responses_custom: Some(responses_custom.clone()),
             region,
             kind: RelayKind::Llm,
             model: model.to_string(),

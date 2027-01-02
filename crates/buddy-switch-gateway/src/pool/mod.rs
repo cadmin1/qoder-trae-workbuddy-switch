@@ -654,7 +654,13 @@ pub const AUTO_THAW_REASON: &str = "余额已恢复，自动解冻";
 /// 由 [`MODEL_BLOCK_MARKER`] 单独识别。把两者混为一谈会让封禁账号过早重试。
 // `6023` 是国内版实测模型频率限制码（2027-01-01 实抓 code=6023「您的使用量已超出频率限制」），
 // 此前漏掉导致 CN 模型限流被误判为账号级限流、把整号冷却。
-const MODEL_RATE_MARKERS: &[&str] = &["IsModelRateLimit", "6004", "6023"];
+// `14003` 是国际版实测「模型繁忙」码（2027-01-02 实抓 code=14003「too many requests」，
+// displayMsg 明说「模型繁忙，请换模型或稍后重试」、actions 含 SWITCH_MODEL）——
+// 此前漏掉导致 Global 的模型级繁忙被误判为账号级 429、整号冷却 15 分钟，
+// 用户看到「一个模型限流整个账号池都显示不可用」。
+// `SWITCH_MODEL` 是上游 actions 数组里的动作标记：上游让「换模型」本身就证明
+// 「问题在模型不在账号」，作为兜底防上游换码。
+const MODEL_RATE_MARKERS: &[&str] = &["IsModelRateLimit", "6004", "6023", "14003", "SWITCH_MODEL"];
 
 /// 模型封禁标记（`11102`）。
 const MODEL_BLOCK_MARKER: &str = "11102";
@@ -687,7 +693,59 @@ const MODEL_BLOCK_MARKER: &str = "11102";
 /// 过度冷却由三件事兜住：该模型下一次成功即清（`note_success`）、用户探测探到可用即清、
 /// 到期走「半开 + 单探针」而不是整批放量。
 pub fn parse_reset_at_ms(body: &str) -> Option<i64> {
-    parse_reset_at_ms_from_json(body).or_else(|| parse_reset_at_ms_from_text(body))
+    parse_reset_at_ms_from_json(body)
+        .or_else(|| parse_reset_at_ms_from_text(body))
+        .or_else(|| parse_retry_after_ms_from_json(body))
+}
+
+/// 相对退避形态：JSON 里的 `retry_after` / `retryAfter`（**秒**）。
+///
+/// ## 为什么单独一个函数
+///
+/// 国际版「模型繁忙」（`14003`）的响应体里没有墙钟时刻，只有
+/// `"retry_policy":{"retry":true,"retry_after":30}` —— 上游**明确建议** 30 秒后重试。
+/// 这是最可信的冷却依据（比「不知道冷多久就押 15 分钟」准得多）。
+///
+/// ## 口径
+///
+/// - 单位按**秒**解释（`> 1e6` 视为已含毫秒的异常值，仍按毫秒收下 —— 30 万毫秒 = 5 分钟
+///   在合法范围内，而 30 万秒显然不是）；
+/// - 返回**绝对时刻**（`now + value`），与 [`parse_reset_at_ms_from_json`] 的返回语义一致；
+/// - 封顶 1 小时：`retry_after` 是「稍后重试」的建议值，不是长冷却的承诺 ——
+///   上游异常地报一个大数时，不该把模型冻一小时以上（真实长冷却走 `6004` 的墙钟）。
+pub fn parse_retry_after_ms_from_json(body: &str) -> Option<i64> {
+    const CANDIDATE_KEYS: &[&str] = &["\"retry_after\"", "\"retryAfter\""];
+    const RETRY_AFTER_MAX_MS: i64 = 60 * 60 * 1000;
+    let value: Value = serde_json::from_str(body).ok()?;
+    let mut stack: Vec<&Value> = vec![&value];
+    while let Some(current) = stack.pop() {
+        match current {
+            Value::Object(map) => {
+                for (key, item) in map {
+                    let quoted = format!("\"{key}\"");
+                    if CANDIDATE_KEYS.iter().any(|candidate| *candidate == quoted) {
+                        if let Some(seconds) = item.as_f64() {
+                            if seconds > 0.0 {
+                                let ms = if seconds > 1.0e6 {
+                                    seconds as i64
+                                } else {
+                                    (seconds * 1000.0) as i64
+                                };
+                                return Some(
+                                    crate::timeutil::now_ms()
+                                        .saturating_add(ms.min(RETRY_AFTER_MAX_MS)),
+                                );
+                            }
+                        }
+                    }
+                    stack.push(item);
+                }
+            }
+            Value::Array(items) => stack.extend(items.iter()),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// 结构化形态：JSON 里的数值键。
@@ -801,8 +859,11 @@ pub fn classify_event(status: u16, body: &str) -> UpstreamEvent {
             // ★ 结构化优先、文案声明兜底：供模型级限流把冷却截止时间直接对标上游声明的
             //   解除时刻（用户明确诉求：冷却对齐上游倒计时，不再被 15min 上限截断）。
             //   账号级限流分支仍由 `rate_window_reset_max_ms`（15min）封顶保护，不会把整号冻死。
+            //   `retry_after` 是第三档：上游没给墙钟但给了「30s 后重试」的建议时用它
+            //   （2027-01-02，国际版 14003 模型繁忙的实测响应体）。
             reset_at_ms: parse_reset_at_ms_from_json(body)
-                .or_else(|| parse_reset_at_ms_from_text(body)),
+                .or_else(|| parse_reset_at_ms_from_text(body))
+                .or_else(|| parse_retry_after_ms_from_json(body)),
             model_scoped,
         };
     }
@@ -2904,6 +2965,66 @@ mod tests {
         assert_eq!(parse_reset_at_ms("{}"), None);
         assert_eq!(parse_reset_at_ms("not json"), None);
         assert_eq!(parse_reset_at_ms("{\"resetTime\":0}"), None);
+    }
+
+    /// 国际版「模型繁忙」（`14003`）实测响应体 —— 2027-01-02 从网关请求日志原样摘录。
+    ///
+    /// 上游没有墙钟时刻，只有 `retry_policy.retry_after = 30`（秒）与
+    /// `displayMsg`「模型繁忙，请换模型或稍后重试」、`actions: SWITCH_MODEL`。
+    const REAL_GLOBAL_MODEL_BUSY_BODY: &str = r#"{"code":14003,"msg":"too many requests","requestId":"daac8fe02f968a046b7d0fa931484976","retry_policy":{"retry":true,"retry_after":30},"displayMsg":{"en":"Model busy. Please switch models or retry later","zh":"模型繁忙，请换模型或稍后重试","zh-hant":"模型繁忙，請更換模型或稍後重試"},"displayTips":{"en":"This model is currently saturated. It is not a network issue. Please switch to another model or wait a moment and retry.","zh":"这个模型当前请求量饱和，与你的网络无关。请换个模型，或稍等一会儿再重试。","zh-hant":"此模型目前請求量已飽和，與您的網路無關。請改用其他模型，或稍候片刻再重試。"},"actions":["SWITCH_MODEL","SUBMIT_FEEDBACK","RETRY"]}"#;
+
+    /// ★★ 2027-01-02：`14003` 必须识别为**模型级**限流，冷却对齐 `retry_after`。
+    ///
+    /// 修前该 body 落进账号级 429（`model_scoped=false`）⇒ 整号软冷却（退避最长 15 分钟），
+    /// 用户看到「一个模型繁忙 → 账号池里整个账号不可用、其余模型也全被跳过」。
+    /// 上游文案自己都在说「请换模型」—— 问题在模型不在账号。
+    #[test]
+    fn classify_event_treats_14003_model_busy_as_model_scoped_with_retry_after() {
+        match classify_event(429, REAL_GLOBAL_MODEL_BUSY_BODY) {
+            UpstreamEvent::SoftRate {
+                reset_at_ms,
+                model_scoped,
+            } => {
+                assert!(
+                    model_scoped,
+                    "14003「模型繁忙/请换模型」必须按模型级限流处置，否则整号被误冷却"
+                );
+                let reset = reset_at_ms
+                    .expect("retry_after=30 必须解析出冷却截止（上游自己给了重试建议）");
+                let now = crate::timeutil::now_ms();
+                assert!(reset > now, "冷却截止必须在未来");
+                assert!(
+                    reset <= now + 31_000,
+                    "retry_after=30s 的冷却不得被放大（封顶 1h、实测应约 30s）"
+                );
+            }
+            other => panic!("应为 SoftRate，实际 {other:?}"),
+        }
+    }
+
+    /// `retry_after` 的边界：秒/毫秒量级判读、嵌套、封顶 1 小时、非法输入。
+    #[test]
+    fn parse_retry_after_handles_units_nesting_and_cap() {
+        let now = crate::timeutil::now_ms();
+        // 秒级（30s 建议）
+        let reset = parse_retry_after_ms_from_json(r#"{"retry_policy":{"retry_after":30}}"#)
+            .expect("嵌套 retry_policy.retry_after 必须解出");
+        assert!(reset > now && reset <= now + 31_000);
+        // 毫秒量级（>1e6 按毫秒收下）
+        let reset = parse_retry_after_ms_from_json(r#"{"retryAfter":120000}"#)
+            .expect("毫秒量级必须按毫秒收下");
+        assert!(reset > now + 60_000, "120000ms = 2 分钟");
+        // 异常大值封顶 1 小时
+        let reset = parse_retry_after_ms_from_json(r#"{"retry_after":999999}"#).unwrap();
+        assert!(
+            reset <= now + 60 * 60 * 1000,
+            "retry_after 超过 1 小时必须被封顶（那是长冷却的语义，不是「稍后重试」）"
+        );
+        // 非法输入
+        assert_eq!(parse_retry_after_ms_from_json("{}"), None);
+        assert_eq!(parse_retry_after_ms_from_json("not json"), None);
+        assert_eq!(parse_retry_after_ms_from_json(r#"{"retry_after":0}"#), None);
+        assert_eq!(parse_retry_after_ms_from_json(r#"{"resetTime":1700000000}"#), None);
     }
 
     /// 文本兜底：上游把解冻时刻写在 `msg` 文本里，**JSON 数值键一个都没有**。
