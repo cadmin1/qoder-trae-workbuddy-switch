@@ -5,6 +5,13 @@ name: fork-build
 
 on:
   workflow_dispatch:
+  # ★ 2027-01-02：fork 的 Actions 调度曾被 GitHub 禁用（dispatch 一直 422
+  #   "Actions has been disabled"），加 push 触发器作为兜底 —— 推送到这两个分支
+  #   即自动构建，不依赖 dispatch API 是否恢复。
+  push:
+    branches:
+      - fix/cn-login-403-fallback-delete
+      - main
 
 permissions:
   contents: read
