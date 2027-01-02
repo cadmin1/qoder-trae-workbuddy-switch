@@ -23,6 +23,7 @@ import https from "node:https";
 import net from "node:net";
 import tls from "node:tls";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
@@ -120,10 +121,31 @@ function redactJson(value, depth = 0) {
   return value;
 }
 
-function normalizeBody(buffer, contentType) {
+function normalizeBody(buffer, contentType, contentEncoding) {
   if (!buffer || buffer.length === 0) return null;
-  const clipped = buffer.length > MAX_BODY;
-  const slice = clipped ? buffer.subarray(0, MAX_BODY) : buffer;
+  let raw = buffer;
+  const encoding = String(contentEncoding || "").toLowerCase();
+  if (/\bgzip\b/.test(encoding)) {
+    try {
+      raw = zlib.gunzipSync(buffer);
+    } catch {
+      raw = buffer;
+    }
+  } else if (/\bdeflate\b/.test(encoding)) {
+    try {
+      raw = zlib.inflateSync(buffer);
+    } catch {
+      raw = buffer;
+    }
+  } else if (/\bbr\b/.test(encoding)) {
+    try {
+      raw = zlib.brotliDecompressSync(buffer);
+    } catch {
+      raw = buffer;
+    }
+  }
+  const clipped = raw.length > MAX_BODY;
+  const slice = clipped ? raw.subarray(0, MAX_BODY) : raw;
   const text = slice.toString("utf8");
   const isJson = /json/i.test(contentType || "");
   let parsed = null;
@@ -136,6 +158,8 @@ function normalizeBody(buffer, contentType) {
   }
   return {
     bytes: buffer.length,
+    decodedBytes: raw.length,
+    ...(encoding ? { contentEncoding: encoding } : {}),
     truncated: clipped,
     contentType: contentType || null,
     ...(parsed !== null ? { json: parsed } : { text: text.slice(0, 8192) }),
@@ -237,7 +261,7 @@ function handleCaptureAndProxy({ req, res, body, targetHost, targetPort, scheme 
       path: req.url,
       durationMs: Date.now() - started,
       headers: redactHeaders(req.headers),
-      body: normalizeBody(body, req.headers["content-type"]),
+      body: normalizeBody(body, req.headers["content-type"], req.headers["content-encoding"]),
       ...extra,
     });
   };

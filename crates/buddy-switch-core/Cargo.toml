@@ -40,6 +40,10 @@ base64 = "0.22"
 # 逐字节一致，否则同一账号在代理与签到脚本之间会出现两套设备 ID）。
 sha2 = "0.10"
 
+# 出站 chat 请求体 gzip 压缩：官方 CLI 的 `/v2/chat/completions` 带 `content-encoding: gzip`
+# （2027-01-02 抓包实证）。纯 Rust 后端（miniz_oxide），复用 Cargo.lock 里的既有版本。
+flate2 = "1"
+
 # Trae 设备凭证（icube tc 信封）：P-256 私钥解析 + DeviceProof 签名（ECDSA P-256/SHA-256）。
 # ⚠️ 只有 refreshToken 刷新链路用它（DeviceProof 是那条路径的专属结构，见 icube.rs 模块头）；
 # AuthCode 交换路径**不持有私钥**，因此不依赖本 crate —— 让「拿错结构体」成为编译错误。

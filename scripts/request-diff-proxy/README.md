@@ -1,83 +1,110 @@
-# 本地请求对比代理（request-diff-proxy）
+# 本地抓包与请求差异分析（request-diff-proxy）
 
-用来把**官方客户端**（WorkBuddy 国内版 / Trae CN）和**本工具网关**发出的上游请求放到同一把尺子上对比，辅助定位：
+用来抓**官方客户端**与**本工具网关**发出的上游请求，并自动对比差异、定位「为什么官方正常、我们被风控 / 被拒」。
+全部脚本零 npm 依赖，只监听 `127.0.0.1`；认证类头只落 SHA-256 指纹与长度。
 
-- WorkBuddy 国内版「请求后登录态失效 / 被下线」；
-- Trae 国内版 `403 {"code":4011,"message":"access_rejected [U002]"}`。
+> 2027-01-02 抓包得出的核心事实（做排查前先读，省很多弯路）：
+> - 官方 WorkBuddy 国内版的聊天请求是**独立 CLI（agent-cli）+ OpenAI SDK（stainless）**发的
+>   `POST https://www.workbuddy.cn/v2/chat/completions`，**gzip 压缩请求体**，带 `x-device-token`、
+>   `x-agent-*`、`x-auth-method`/`x-userinfo`、`x-stainless-*`、`traceparent`/`b3`/`baggage` 等头，
+>   **不带** `x-requested-with` / `x-codebuddy-request` / `x-product-version`。
+> - 官方客户端默认开了 `~/.workbuddy/failover.json` 的 `capabilities.chatPreselect = true`：
+>   对话流会**忽略系统代理**、直接钉 IP 直连 → 不临时置 `false` 就抓不到 `/v2/chat/completions`。
+> - 备用线路：`copilot.tencent.com`、`wb.tencentbuddy.com`（主域连不上时自动切）。
+> - 官方 1MB / 100+ 消息 / 26 工具的请求是常态（不是异常特征）。
 
-零 npm 依赖，只监听 `127.0.0.1`；认证 / Cookie / token 类请求头只落 SHA-256 指纹与长度，不落原文。
+## 三种用法
 
-## 1. 启动代理
+### 方式一（推荐）：一键官方抓包 + 一键对比
 
-开两个终端（推荐两个端口分别标记来源，抓包会写进同一份 `captures.jsonl`）：
+**1）先让网关留下一条请求转储**（重要：不然没有网关侧样本）
 
-```bash
-# 官方客户端走 8898
-node scripts/request-diff-proxy/proxy.mjs --port 8898 --source official
+给本工具设置环境变量 `BUDDY_SWITCH_NET_DUMP=1` 再启动（桌面版 `buddy-switch-rust.exe` / CLI 都可以；
+开关是临时的，重启后失效），然后通过网关转发一次对话。转储落在
+`~/.buddy-switch/net_dumps/YYYY-MM-DD/*.jsonl`（**不脱敏**，含活凭据，勿外发）。
+不设环境变量就没转储；桌面端也可以在进程环境里加该变量再启动。
 
-# 本工具网关走 8899（把系统代理 / 工具的上游代理指向它）
-node scripts/request-diff-proxy/proxy.mjs --port 8899 --source switch
-```
-
-首次启动会用 `openssl` 在 `scripts/request-diff-proxy/certs/` 生成：
-
-- `ca.crt`：本地 CA（给客户端信任用）；
-- `leaf.key` / `leaf.crt`：覆盖 WorkBuddy / Trae / 腾讯相关域名的多 SAN 服务端证书。
-
-> 需要 PATH 中有 `openssl`（Git for Windows 自带）。没有时设置 `OPENSSL_BIN` 指向 openssl 可执行文件。
-
-抓包默认写到 `./.proxy-captures/captures.jsonl`（可用 `--out <dir>` 改）。
-
-## 2. 让官方客户端走代理
-
-### 方式 A：启动参数（最快，不改系统设置）
-
-```powershell
-# WorkBuddy 国内版（按本机实际路径）
-& "$env:LOCALAPPDATA\Programs\WorkBuddy\versions\5.14.2\WorkBuddy-app.exe" `
-  --proxy-server=http://127.0.0.1:8898 --ignore-certificate-errors
-
-# Trae CN（按本机实际路径）
-& "D:\Trae CN\Trae CN.exe" `
-  --proxy-server=http://127.0.0.1:8898 --ignore-certificate-errors
-```
-
-Electron 系客户端（WorkBuddy）与 Chromium 内核的 Trae CN 都认这两个开关；`--ignore-certificate-errors` 让客户端接受本地 CA 签发的证书。
-
-### 方式 B：信任 CA + 系统代理
-
-如果某个版本 / 组件（例如 Trae 的 TTNet 通道）不认 `--proxy-server`：
-
-1. 把 `scripts/request-diff-proxy/certs/ca.crt` 导入当前用户的「受信任的根证书颁发机构」：
-   `certutil -user -addstore Root scripts\request-diff-proxy\certs\ca.crt`（或双击 `ca.crt` → 安装证书 → 当前用户 → 受信任的根证书颁发机构）。
-2. 在 Windows 设置 → 网络和 Internet → 代理中，把 HTTP/HTTPS 代理设为 `127.0.0.1:8898`（或使用 Clash / Proxifier 把 `WorkBuddy-app.exe` / `Trae CN.exe` 强制指到 `127.0.0.1:8898`）。
-3. 只让目标程序走代理更干净：Proxifier / Clash TUN 规则里仅勾选 `WorkBuddy-app.exe`、`WorkBuddy.exe`、`Trae CN.exe`。
-
-### 让本工具网关也经过代理
-
-本工具网关默认直连上游；在「设置 → 网关上游连接方式」切到**系统代理**，并把系统代理指向 `http://127.0.0.1:8899`（即 `--source switch` 那个实例），或者直接让网关与官方客户端共用同一个 8898 实例（抓包记录里用 `source` 区分；此时请分开发请求，方便 compare 取各自最新一条）。
-
-## 3. 对比
-
-让官方客户端发一次真实请求（例如发一句「ping」），再让本工具网关对同一模型发一次请求，然后：
+**2）开始官方客户端抓包会话**（Windows）
 
 ```bash
-# 看全部差异（默认取各来源最新一条）
-node scripts/request-diff-proxy/compare.mjs
-
-# 只对比某个域名 / 路径
-node scripts/request-diff-proxy/compare.mjs --host workbuddy.cn --path /v2/chat/completions
-node scripts/request-diff-proxy/compare.mjs --host mchost.guru --path /api/agent/v3/create_agent_task
-
-# 机器可读
-node scripts/request-diff-proxy/compare.mjs --json
+node scripts/request-diff-proxy/capture-session.mjs
 ```
 
-输出分四块：
+脚本会自动：
+- 备份并把 `~/.workbuddy/failover.json` 的 `capabilities.chatPreselect` 临时改 `false`（期间持续守住不被客户端改回）；
+- 起 MITM 代理（默认 `127.0.0.1:8898`，`--max-body 6MB`，自动解压 gzip 请求体）；
+- 把系统代理设到 `127.0.0.1:8898` 并广播生效；退出（Ctrl+C 或 `--minutes` 到点）时**自动还原**两者。
 
-1. 只有官方客户端发送的请求头（缺失头一眼可见）；
-2. 只有本工具发送的请求头（多余 / 自报身份头）；
-3. 两边都有但取值不同（版本号、UA、Accept、IDE 类型等）；
-4. 请求体 JSON 字段级差异（忽略 request id / trace / pin 等易变字段）。
+然后**用官方 WorkBuddy 客户端发一条消息**（建议新建对话发「ping」）。抓到 `/v2/chat/completions` 后
+脚本会提示；按 Ctrl+C 结束即自动还原现场。
 
-> 对比完请删除 `.proxy-captures/`；抓包文件包含对话正文与脱敏后的凭据指纹，不要直接外发。
+- 新机器第一次用：客户端 CA 包（`~/.workbuddy/system-ca-bundle.pem`）里还没有本地 CA 时，脚本会提示；
+  可加 `--trust-ca` 重跑（自动 `certutil -user -addstore Root`），然后**重启 WorkBuddy 客户端**（重启后才会重建 CA 包与代理连接）。
+- 脚本设置系统代理后如果客户端没有立刻走代理，**重启一次 WorkBuddy 客户端**即可。
+- 不想改系统代理：加 `--no-proxy`，自己用代理启动客户端（但对 WorkBuddy daemon 常常不生效，见文末）。
+
+**3）对比分析**
+
+```bash
+node scripts/request-diff-proxy/analyze.mjs
+# 也可显式指定：
+node scripts/request-diff-proxy/analyze.mjs --official .proxy-captures/wb-official/captures.jsonl --gateway ~/.buddy-switch/net_dumps/2027-01-02
+node scripts/request-diff-proxy/analyze.mjs --out report.md      # 同时写 Markdown 报告
+node scripts/request-diff-proxy/analyze.mjs --json               # 机器可读
+```
+
+默认自动取最新的官方抓包与最新一条网关 `/v2/chat/completions` 转储。报告分：
+1. 官方有、网关缺的请求头；
+2. 网关有、官方没有的请求头；
+3. 两边都有但取值不同；
+4. 动态头（认证 / 追踪 / 设备令牌，只比有无不比取值）；
+5. 请求体顶层字段缺失、取值差异、消息结构（条数 / 角色 / 官方消息扩展字段）、工具定义差异。
+
+> 自动发现路径：官方抓包默认找 `./.proxy-captures/*/captures.jsonl` 且路径含 `/v2/chat/completions`
+> 的最新一条；网关默认找 `~/.buddy-switch/net_dumps/<最近日期>/` 下最新的匹配转储
+> （`BUDDY_SWITCH_HOME` 可覆盖数据目录）。
+
+### 方式二：手动跑 proxy.mjs（原流程，Trae / 手动对比仍可用）
+
+```bash
+# 官方客户端走 8898（--out 指定落盘目录，默认 ./.proxy-captures）
+node scripts/request-diff-proxy/proxy.mjs --port 8898 --source official --out .proxy-captures/wb-official
+# 本工具网关走 8899（--source switch 共用同一份 captures.jsonl 时用）
+node scripts/request-diff-proxy/proxy.mjs --port 8899 --source switch --out .proxy-captures/wb-switch
+```
+
+- 首次启动会用 `openssl` 生成 `certs/ca.crt`（本地 CA）与多 SAN 的 `certs/leaf.crt`；
+  PATH 没有 openssl 时用 `OPENSSL_BIN` 指定（Git for Windows / WorkBuddy 自带的 PortableGit 都有）。
+- 两种 capturing 方式：
+  - **系统代理 + 信任 CA**（WorkBuddy 对话流只能这样抓，见方式一）；
+  - **启动参数**（Electron / Chromium 内核客户端，Trae CN 等）：
+    `& "...\Trae CN.exe" --proxy-server=http://127.0.0.1:8898 --ignore-certificate-errors`
+- 抓包文件：`captures.jsonl`，每条记录含 `headers`、`body.json`（JSON 请求体；**gzip 请求体会自动解压**）与
+  `decodedBytes`。`--max-body <字节>` / `--max-response <字节>` 可调上限（默认 512KB / 4KB）。
+- 对旧式「同一份 captures.jsonl 里 official vs switch」的对比仍可用 `compare.mjs --host/--path/--json`。
+
+### 方式三：不抓官方，只查网关发出的原始请求
+
+只需方式一第 1 步打开 `BUDDY_SWITCH_NET_DUMP=1`，转储文件里就有网关完整出站头 / 体：
+
+```bash
+# 例：看最近一条请求头（JSONL 第二行 event=request）
+node -e "const fs=require('fs');const f=process.argv[1];const r=JSON.parse(fs.readFileSync(f,'utf8').split(/\r?\n/)[1]);console.log(r.headers)" <转储文件.jsonl>
+```
+
+## 常见问题
+
+- **抓不到 `/v2/chat/completions`**：99% 是 `chatPreselect` 被 `/v3/config` 刷新回去了。
+  用 `capture-session.mjs` 会自动盯住并改回；手动改的话要盯住 `~/.workbuddy/failover.json`。
+- **变成 `ECONNREFUSED 127.0.0.1:8898`**：代理进程没在跑（例如被关掉）而系统代理还指着它。
+  重新 `capture-session.mjs`，或把系统代理关掉。官方 CLI 遇到系统代理连不上会清掉代理改直连，下一次抓包要重启客户端。
+- **daemon 日志 `unable to verify the first certificate`**：客户端进程启动早于 CA 入系统库、内存里的 CA 列表是旧的（Node 进程内缓存）；
+  **完全退出并重启 WorkBuddy 客户端**即可。
+- **抓包文件安全**：`.proxy-captures/` 含对话正文与凭据指纹，`net_dumps/` 含**未脱敏**的 Authorization 等活凭据；
+  排查完请删除，不要直接发人 / 贴 issue。
+
+## 退出 / 清理
+
+`capture-session.mjs` 在 Ctrl+C / 到点 / SIGTERM 时都会：还原 `failover.json`、恢复系统代理注册表并通知、结束代理子进程。
+如中途被强杀没还原，手动检查 `HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings` 的
+`ProxyEnable`/`ProxyServer` 是否已恢复。

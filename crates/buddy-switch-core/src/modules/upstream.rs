@@ -515,6 +515,14 @@ impl UpstreamClient {
         method: reqwest::Method,
     ) -> UpstreamChatResult {
         headers.insert("User-Agent".to_string(), user_agent.to_string());
+        // 请求体 gzip：官方 CLI 的 chat 请求带 `content-encoding: gzip`（2027-01-02 抓包：
+        // 约 1MB JSON → 约 250KB）。带该头时把出站字节压成 gzip；诊断转储仍记**明文** `body`
+        // （便于查看/解析），压不出时回落明文（fail-open，不因压缩失败拦请求）。
+        let wire_body: Vec<u8> = if header_value_is_gzip(&headers, "Content-Encoding") {
+            gzip_compress(&body).unwrap_or_else(|| body.as_bytes().to_vec())
+        } else {
+            body.as_bytes().to_vec()
+        };
 
         // issue #354：诊断转储（开关关闭时 `capture` 为 no-op）。流式成功响应的分块正文
         // 本期不追截，`body` 留 `None`；错误路径的响应体已读全，落盘原文。
@@ -530,7 +538,7 @@ impl UpstreamClient {
         let request = http
             .request(method, url)
             .headers(header_map(&headers))
-            .body(body);
+            .body(wire_body);
         let send = request.send();
         let response = match signal {
             Some(receiver) => {
@@ -706,6 +714,15 @@ impl UpstreamClient {
                 if !value.is_empty() {
                     headers.insert(key.clone(), value.clone());
                 }
+            }
+        }
+        // 图灵设备令牌：官方 `/v2/chat/completions` 抓包恒带 `x-device-token`（len≈1330，
+        // 2027-01-02 抓包实证）。这里只读缓存 + 触发后台预热，**不阻塞请求**（冷启动首条可能
+        // 缺失，fail-open；桌面端启动时已预热两个区，连续使用期间由 `cached_device_token_or_prefetch`
+        // 维持缓存新鲜）。`extra_headers` 已带时不覆盖。
+        if !headers.contains_key("X-Device-Token") {
+            if let Some(token) = crate::modules::turing::cached_device_token_or_prefetch(region) {
+                headers.insert("X-Device-Token".to_string(), token);
             }
         }
         // ★ 出站交给通用实现，但客户端必须按账号选择；缺独立出口时 fail-closed。
@@ -1175,6 +1192,24 @@ fn non_empty_string(value: Option<&Value>) -> Option<String> {
         .map(str::trim)
         .filter(|text| !text.is_empty())
         .map(str::to_string)
+}
+
+/// 判断头集合中是否存在某头且取值等于 `gzip`（大小写不敏感；用于出站体压缩判定）。
+fn header_value_is_gzip(headers: &HashMap<String, String>, name: &str) -> bool {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .is_some_and(|(_, value)| value.trim().eq_ignore_ascii_case("gzip"))
+}
+
+/// gzip 压缩请求体（默认压缩档）；失败返回 `None`，调用方回落明文发送。
+fn gzip_compress(text: &str) -> Option<Vec<u8>> {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::new(6));
+    encoder.write_all(text.as_bytes()).ok()?;
+    encoder.finish().ok()
 }
 
 /// `HashMap<String,String>` → `reqwest::header::HeaderMap`（跳过非法键值）。
@@ -1823,5 +1858,24 @@ mod tests {
             None => std::env::remove_var(crate::modules::config::BUDDY_SWITCH_HOME_ENV),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 出站 gzip：压缩结果可解回原文且带 gzip 魔数；判定头大小写不敏感且仅认 gzip。
+    #[test]
+    fn gzip_compress_roundtrips_and_header_gate_is_strict() {
+        let text = r#"{"model":"deepseek-v4.1-flash","messages":[{"role":"user","content":"hi"}]}"#;
+        let bytes = gzip_compress(text).expect("gzip 压缩不得失败");
+        assert_eq!(&bytes[..2], &[0x1f, 0x8b], "必须带 gzip 魔数");
+        let mut decoder = flate2::read::GzDecoder::new(&bytes[..]);
+        let mut decoded = String::new();
+        std::io::Read::read_to_string(&mut decoder, &mut decoded).unwrap();
+        assert_eq!(decoded, text);
+
+        let mut headers = HashMap::new();
+        headers.insert("Content-Encoding".to_string(), " GZip ".to_string());
+        assert!(header_value_is_gzip(&headers, "content-encoding"));
+        headers.insert("Content-Encoding".to_string(), "br".to_string());
+        assert!(!header_value_is_gzip(&headers, "Content-Encoding"));
+        assert!(!header_value_is_gzip(&HashMap::new(), "Content-Encoding"));
     }
 }

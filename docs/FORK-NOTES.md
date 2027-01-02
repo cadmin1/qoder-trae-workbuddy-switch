@@ -82,6 +82,21 @@
 - **请求日志页修复**（v7 bug）：日志在 store 里只在 `loadAll()` 时拉取，而 `RequestLog` 组件挂载时不读 —— 切页/重挂载时可能永远显示空。现在组件挂载即加载一次 + 30s 可见轮询 + `visibilitychange` 触发刷新。
 - 说明：Trae 的 v5 端点 / TTNet 签名头（`x-helios` 等）/ TLS JA3 指纹仍未覆盖，无法在网关侧伪造；会话内容模式（单轮 vs 多轮对话）取决于调用方客户端。
 
+### 12. WorkBuddy 聊天请求头对齐官方 CLI 抓包 + 自助抓包分析（2027-01-02，v9）
+
+以 2027-01-02 对官方 5.14.3（CLI 2.191.1 / OpenAI SDK 7.39.0）`POST /v2/chat/completions` 的完整抓包为准（此前是按桌面端 axios 抓包推断，有多处不一致），网关出站改为与官方 CLI 逐项对齐：
+
+- **身份头纠正**：`X-Client-Product: WorkBuddy`（原 `workbuddy-desktop`）、`X-Private-Data: false`（原 `true`）；恢复官方 CLI 必带的 `X-Agent-Core: agent-cli` / `X-Agent-Runtime: local-agent` / `X-Agent-Type: main` / `X-Feature-Module: task_local`；补 `X-Auth-Method: bearer` 与 `X-Userinfo`（base64(`{"uin":"<uid>","token_source":"bearer"}`)）；**移除**官方 chat 不发的 `X-Requested-With` / `X-CodeBuddy-Request` / `X-Product-Version`。
+- **OpenAI SDK（stainless）特征头**：`X-Stainless-Arch/Lang/Os/Package-Version/Retry-Count/Runtime/Runtime-Version`（7.39.0 / Node v22.21.1 / 按平台映射）。
+- **请求体 gzip**：chat 出站带 `Content-Encoding: gzip` 并实际压缩请求体（官方 1MB JSON → 约 250KB）；诊断转储仍存明文 body。core 新增 `flate2` 依赖。
+- **聊天请求补图灵令牌**：官方 chat 抓包恒带 `x-device-token`；`chat_stream_with` 现在读缓存 + 后台预热注入（不阻塞请求，冷启动首条可能缺，fail-open）。
+- **追踪头族补全**：`x-b3-spanid` 改为每次请求独立随机 16 hex（原为截断 message_id —— 官方 x-request-id 是 UUIDv7，前 16 位是时间戳，会露出机器痕迹）；新增 `x-b3-parentspanid`（同轮稳定）、`traceparent`、`b3`、`baggage`（`workbuddy.prompt_request_id` / `client_send_time` / `codebuddy.session_id` 等）；ID 形态对齐：会话 id = UUIDv4 带连字符，请求 / 轮 id = UUIDv7 形态 32 hex 无连字符。
+- **自助抓包分析工具**（`scripts/request-diff-proxy/`）：
+  - `capture-session.mjs`：一条命令完成官方客户端抓包 —— 自动备份并临时关闭 `~/.workbuddy/failover.json` 的 `capabilities.chatPreselect`（否则对话流无视系统代理直连钉死 IP）、起 MITM 代理、设系统代理并通知，退出（Ctrl+C / 到点）自动还原；`--trust-ca` 可在新机器自动信任本地 CA。
+  - `proxy.mjs`：新增请求体 `gzip/deflate/br` 自动解压与 `--max-body` / `--max-response` 上限（此前 gzip 请求体只能按乱码截断）。
+  - `analyze.mjs`：对比官方抓包与网关 `net_dump`（`BUDDY_SWITCH_NET_DUMP=1` 开启，`~/.buddy-switch/net_dumps/`），输出缺失 / 多余 / 取值不同的请求头、动态头有无、请求体缺失字段、消息与工具结构差异；支持 `--out report.md` / `--json`。
+  - 文档：`scripts/request-diff-proxy/README.md` 重写为自助排查手册（含抓不到对话流 / ECONNREFUSED / 证书错误等常见问题）。
+
 ## 构建与产物
 
 - 编译踩坑记录（Windows / MSVC / vendored OpenSSL / GitHub Actions / 测试隔离等）见 [docs/FORK-BUILD-NOTES.md](FORK-BUILD-NOTES.md)。

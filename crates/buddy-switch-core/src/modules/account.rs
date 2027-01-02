@@ -1323,122 +1323,89 @@ pub fn build_auth_headers(account: &Value) -> HashMap<String, String> {
 
 /// 构造 chat 请求头（region 化）。
 ///
-/// 对照参考实现 `chatHeaders`。**安全红线：chat 请求绝不携带 refresh token。**
+/// 按官方 CLI 实抓（2027-01-02 抓包：WorkBuddy 5.14.3 / CLI 2.191.1 / OpenAI SDK 7.39.0，
+/// `POST /v2/chat/completions`；分析工具见 `scripts/request-diff-proxy/analyze.mjs`）逐项对齐。
+/// **安全红线：chat 请求绝不携带 refresh token。**
 ///
-/// - CN（issue #345）：对齐 WorkBuddy 5.13.2 客户端集合 —— 固定 `X-Domain: www.workbuddy.cn`，
-///   附带 `X-Agent-*` / `X-IDE-*` 客户端标识；**不再**发送 web 侧归属头（`Origin` / `Referer` /
-///   `Accept-Language` / `X-CodeBuddy-Request` / `X-Requested-With`）与企业 / 部门缺省头，
-///   缺失 `uid` 时直接不写 `X-User-Id`（不发 `X-No-User-Id`）。
-/// - Global：保持原实现（`X-No-*` 缺省约定 + `X-Product: SaaS`，`X-Domain` 取账号字段）。
+/// 要点（此前按桌面端 axios 抓包误配的部分已纠正）：
+/// - 官方 chat 由 **agent-cli** 发出（OpenAI SDK，带 `x-stainless-*` 头），不是桌面 axios：
+///   必须带 `X-Agent-Core: agent-cli` / `X-Agent-Runtime: local-agent` / `X-Agent-Type: main` /
+///   `X-Feature-Module: task_local` / `X-Agent-Intent: craft` / `X-Agent-Purpose: conversation`；
+/// - `X-Client-Product: WorkBuddy`（**不是** `workbuddy-desktop`）、`X-Private-Data: false`；
+/// - 带 `X-Auth-Method: bearer` 与 `X-Userinfo`（base64(`{"uin":"<uid>","token_source":"bearer"}`)）；
+/// - **不发** `X-Requested-With` / `X-CodeBuddy-Request` / `X-Product-Version`（官方 chat 没有）；
+/// - `Content-Encoding: gzip`：请求体在出站处 gzip 压缩（见 `upstream::forward_with_method_on`）；
+/// - `X-Device-Token`（图灵设备令牌）：在出站 `upstream::chat_stream_with` 注入（读缓存 + 预热）；
+/// - 追踪头族 `traceparent` / `b3` / `X-B3-*` / `baggage` / `X-Trace-ID` 与 ID 形态：
+///   `X-Conversation-ID` = UUIDv4（带连字符），`X-Request-ID` / `X-Conversation-Message-ID`、
+///   `X-Conversation-Request-ID` / `X-Root-Request-ID` = UUIDv7 形态 32 位 hex（无连字符）。
+///   网关路径由 `session_headers::conversation_headers` 按账号/轮次覆盖；本函数直接调用
+///   （冒烟脚本等）时给出一套形态一致的自洽默认值。
 ///
-/// 与 [`build_auth_headers`] 的差异（对齐官方客户端行为）：
-/// - `Accept` 声明 `text/event-stream`（chat 端点恒为 SSE）；
-/// - 附带 `X-Agent-Purpose: conversation` 归属头。
+/// CN：固定 `X-Domain: www.workbuddy.cn`；Global：`X-Domain` 取账号 `domain`，回落
+/// `www.workbuddy.ai`。两区共同遵守「缺失 `uid` 时不写 `X-User-Id` / `X-Userinfo`」。
 pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, String> {
+    let identity = crate::modules::identity::resolve_chat_identity(region);
     let mut headers = HashMap::new();
-    if region == Region::Cn {
-        // CN chat 出站头对齐本机 WorkBuddy 5.14.2 桌面客户端（`server.js`
-        // `buildVlmGatewayHeaders` + `applyGatewayHeaders` + 全局 `X-Client-*` 拦截器）：
-        // - 版本 / 随包 CLI 走 `identity::resolve_chat_identity`（不再写死 5.13.2 / 2.185.0）；
-        // - 去掉桌面客户端不发的 `X-Agent-Core` / `X-Agent-Runtime` / `X-Agent-Type`
-        //   （那是 agent-cli 身份，与桌面登录态拼在一起会被上游判成非官方客户端）；
-        // - 补齐 `X-Requested-With` / `X-CodeBuddy-Request` / `X-Private-Data` 与
-        //   `X-Client-Version` / `X-Client-Platform` / `X-Client-Product`。
-        let identity = crate::modules::identity::resolve_chat_identity(Region::Cn);
-        let platform = match std::env::consts::OS {
-            "macos" => "macos",
-            "windows" => "windows",
-            "linux" => "linux",
-            other => other,
-        };
-        headers.insert("Accept".to_string(), "application/json".to_string());
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-        headers.insert(
-            "Authorization".to_string(),
-            format!(
-                "Bearer {}",
-                get_str(account, "access_token").unwrap_or_default()
-            ),
-        );
-        headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
-        headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
-        headers.insert(
-            "X-Client-Version".to_string(),
-            identity.client_version.clone(),
-        );
-        headers.insert("X-Client-Platform".to_string(), platform.to_string());
-        headers.insert(
-            "X-Client-Product".to_string(),
-            "workbuddy-desktop".to_string(),
-        );
-        headers.insert("X-CodeBuddy-Request".to_string(), "1".to_string());
-        headers.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
-        headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
-        headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
-        headers.insert(
-            "X-IDE-Version".to_string(),
-            identity.client_version.clone(),
-        );
-        headers.insert(
-            "X-Product-Version".to_string(),
-            identity.client_version.clone(),
-        );
-        headers.insert("X-Private-Data".to_string(), "true".to_string());
-        headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
-        headers.insert("X-Product".to_string(), "SaaS".to_string());
-        if let Some(uid) = get_str(account, "uid") {
-            headers.insert("X-User-Id".to_string(), uid);
-        }
-        if let Some(eid) = get_str(account, "enterpriseId").or_else(|| get_str(account, "enterprise_id"))
-        {
-            headers.insert("X-Enterprise-Id".to_string(), eid.clone());
-            headers.insert("X-Tenant-Id".to_string(), eid);
-        }
-        insert_official_request_ids(&mut headers);
-        return headers;
-    }
-    // Global 分支同样对齐官方桌面客户端（`buildVlmGatewayHeaders` + `applyGatewayHeaders`
-    // + `client-identity.js`）：Global 上游开启渠道校验（code 11128）后，旧版网页风格头
-    // （Origin / Referer / X-No-*、缺 X-Client-Version）会被判为非官方客户端拦截。
-    let _ = region;
-    let identity = crate::modules::identity::resolve_chat_identity(Region::Global);
-    let platform = match std::env::consts::OS {
-        "macos" => "macos",
-        "windows" => "windows",
-        "linux" => "linux",
-        other => other,
-    };
     headers.insert("Accept".to_string(), "application/json".to_string());
     headers.insert("Content-Type".to_string(), "application/json".to_string());
+    headers.insert("Content-Encoding".to_string(), "gzip".to_string());
     headers.insert(
         "Authorization".to_string(),
-        format!("Bearer {}", get_str(account, "access_token").unwrap_or_default()),
+        format!(
+            "Bearer {}",
+            get_str(account, "access_token").unwrap_or_default()
+        ),
     );
+
+    // agent-cli 身份头（官方 chat 请求必有；此前按桌面 axios 抓包误删，2027-01-02 抓包纠正）。
     headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
     headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
+    headers.insert("X-Agent-Core".to_string(), "agent-cli".to_string());
+    headers.insert("X-Agent-Runtime".to_string(), "local-agent".to_string());
+    headers.insert("X-Agent-Type".to_string(), "main".to_string());
+    headers.insert("X-Feature-Module".to_string(), "task_local".to_string());
+
     headers.insert("X-Client-Version".to_string(), identity.client_version.clone());
-    headers.insert("X-Client-Platform".to_string(), platform.to_string());
-    headers.insert("X-Client-Product".to_string(), "workbuddy-desktop".to_string());
-    headers.insert("X-CodeBuddy-Request".to_string(), "1".to_string());
-    headers.insert("X-Requested-With".to_string(), "XMLHttpRequest".to_string());
+    headers.insert(
+        "X-Client-Platform".to_string(),
+        client_platform().to_string(),
+    );
+    headers.insert("X-Client-Product".to_string(), "WorkBuddy".to_string());
     headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
     headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
     headers.insert("X-IDE-Version".to_string(), identity.client_version.clone());
-    headers.insert("X-Product-Version".to_string(), identity.client_version.clone());
-    headers.insert("X-Private-Data".to_string(), "true".to_string());
+    headers.insert("X-Private-Data".to_string(), "false".to_string());
     headers.insert("X-Product".to_string(), "SaaS".to_string());
     headers.insert(
         "X-Domain".to_string(),
-        get_str(account, "domain")
-            .filter(|d| !d.trim().is_empty())
-            .unwrap_or_else(|| "www.workbuddy.ai".to_string()),
+        chat_domain(region, account),
     );
-    if let Some(uid) = get_str(account, "uid").filter(|u| !u.trim().is_empty()) {
-        headers.insert("X-User-Id".to_string(), uid);
+
+    // OpenAI SDK（stainless）自动附加的客户端特征头（官方 CLI 依赖 openai 7.39.0 / Node 22）。
+    let (stainless_os, stainless_arch) = stainless_platform();
+    headers.insert("X-Stainless-Arch".to_string(), stainless_arch.to_string());
+    headers.insert("X-Stainless-Lang".to_string(), "js".to_string());
+    headers.insert("X-Stainless-Os".to_string(), stainless_os.to_string());
+    headers.insert(
+        "X-Stainless-Package-Version".to_string(),
+        STAINLESS_PACKAGE_VERSION.to_string(),
+    );
+    headers.insert("X-Stainless-Retry-Count".to_string(), "0".to_string());
+    headers.insert("X-Stainless-Runtime".to_string(), "node".to_string());
+    headers.insert(
+        "X-Stainless-Runtime-Version".to_string(),
+        STAINLESS_RUNTIME_VERSION.to_string(),
+    );
+
+    if let Some(uid) = get_str(account, "uid").filter(|value| !value.trim().is_empty()) {
+        headers.insert("X-User-Id".to_string(), uid.clone());
+        headers.insert("X-Auth-Method".to_string(), "bearer".to_string());
+        headers.insert("X-Userinfo".to_string(), userinfo_header(&uid));
     }
     if let Some(eid) = get_str(account, "enterpriseId")
         .or_else(|| get_str(account, "enterprise_id"))
-        .filter(|e| !e.trim().is_empty())
+        .filter(|value| !value.trim().is_empty())
     {
         headers.insert("X-Enterprise-Id".to_string(), eid.clone());
         headers.insert("X-Tenant-Id".to_string(), eid);
@@ -1447,26 +1414,133 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
     headers
 }
 
-/// 官方 `applyGatewayHeaders` 必带的会话 / 请求 ID 四元组。
+/// 官方 OpenAI SDK（js）版本：2027-01-02 抓包实测 `x-stainless-package-version: 7.39.0`
+/// （WorkBuddy 5.14.3 / CLI 2.191.1）。CLI 升级后随抓包更新。
+const STAINLESS_PACKAGE_VERSION: &str = "7.39.0";
+/// 官方 CLI 内置 Node 版本（同次抓包实测 `x-stainless-runtime-version: v22.21.1`）。
+const STAINLESS_RUNTIME_VERSION: &str = "v22.21.1";
+
+/// `X-Client-Platform` 取值（与抓包 `x-client-platform: windows` 一致）。
+fn client_platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macos",
+        "windows" => "windows",
+        "linux" => "linux",
+        other => other,
+    }
+}
+
+/// `x-stainless-os` / `x-stainless-arch`：官方 SDK 取 Node 的 `os.platform()` / `process.arch`
+/// 映射（Windows / MacOS / Linux；x64 / arm64 / ia32）。
+fn stainless_platform() -> (&'static str, &'static str) {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "MacOS",
+        "linux" => "Linux",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "x64",
+        "aarch64" => "arm64",
+        "x86" => "ia32",
+        other => other,
+    };
+    (os, arch)
+}
+
+fn chat_domain(region: Region, account: &Value) -> String {
+    match region {
+        Region::Cn => "www.workbuddy.cn".to_string(),
+        Region::Global => get_str(account, "domain")
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "www.workbuddy.ai".to_string()),
+    }
+}
+
+/// `X-Userinfo`：base64(`{"uin":"<uid>","token_source":"bearer"}`)，键序与官方逐字节一致
+/// （`uin` 在前；`serde_json::json!` 默认按键名排序会变成 `token_source` 在前，故手拼）。
+/// `uid` 仍走 `serde_json::to_string` 转义，避免脏数据破坏 JSON 结构。
+fn userinfo_header(uid: &str) -> String {
+    let uin_json = serde_json::to_string(uid).unwrap_or_else(|_| format!("\"{}\"", uid));
+    let payload = format!("{{\"uin\":{uin_json},\"token_source\":\"bearer\"}}");
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(payload.as_bytes())
+}
+
+/// 32 位十六进制随机 id（trace id 形态）。
+fn new_hex_trace_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// 16 位十六进制 span id（B3 / traceparent 的 span 段）。
+fn new_hex_span_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..16].to_string()
+}
+
+/// UUIDv7 形态的 32 位 hex（无连字符）——官方 `x-request-id` / `x-conversation-request-id` 的写法。
+/// 与 gateway `session_headers::new_hex_id_v7` 同一算法（core 不依赖 gateway，保留小份实现）。
+fn new_hex_id_v7() -> String {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    let mut bytes = *uuid::Uuid::new_v4().as_bytes();
+    bytes[..6].copy_from_slice(&now_ms.to_be_bytes()[2..]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x70;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    uuid::Uuid::from_bytes(bytes).simple().to_string()
+}
+
+/// 会话 / 请求 ID 与追踪头族（官方 `applyGatewayHeaders` 形态）。
 ///
-/// 2027-01-01 实测：Global 上游渠道校验（`11128 request illegal`）在缺少
-/// `X-Conversation-ID` / `X-Conversation-Request-ID` / `X-Conversation-Message-ID` /
-/// `X-Request-ID`（只给其中一个也不够）时直接拦截；补齐后同一账号返回 200 SSE。
-/// 同时上游要求首条消息为 `system`（Global 由 `prepare_international_chat_body` 保证）。
+/// 直接调用 `build_chat_headers` 时给出一套自洽默认值；网关路径（`upstream::chat_stream_with`
+/// 的 `extra_headers`）会用 `session_headers::conversation_headers` 覆盖同名项：
+/// 会话内稳定 `X-Conversation-ID`、轮内稳定 `X-Conversation-Request-ID` / `X-Root-Request-ID`，
+/// 单次独立 `X-Request-ID` / `X-Conversation-Message-ID`。
 fn insert_official_request_ids(headers: &mut HashMap<String, String>) {
-    headers.insert(
-        "X-Conversation-ID".to_string(),
-        uuid::Uuid::new_v4().to_string(),
-    );
+    let conversation_id = uuid::Uuid::new_v4().to_string();
+    let conversation_request_id = new_hex_id_v7();
+    let message_id = new_hex_id_v7();
+    let trace_id = new_hex_trace_id();
+    let span_id = new_hex_span_id();
+    let parent_span_id = new_hex_span_id();
+    headers.insert("X-Conversation-ID".to_string(), conversation_id.clone());
     headers.insert(
         "X-Conversation-Request-ID".to_string(),
-        uuid::Uuid::new_v4().to_string(),
+        conversation_request_id.clone(),
     );
     headers.insert(
         "X-Conversation-Message-ID".to_string(),
-        uuid::Uuid::new_v4().to_string(),
+        message_id.clone(),
     );
-    headers.insert("X-Request-ID".to_string(), uuid::Uuid::new_v4().to_string());
+    headers.insert("X-Request-ID".to_string(), message_id);
+    headers.insert(
+        "X-Root-Request-ID".to_string(),
+        conversation_request_id.clone(),
+    );
+    headers.insert("X-Trace-ID".to_string(), trace_id.clone());
+    headers.insert("X-B3-TraceId".to_string(), trace_id.clone());
+    headers.insert("X-B3-SpanId".to_string(), span_id.clone());
+    headers.insert("X-B3-ParentSpanId".to_string(), parent_span_id.clone());
+    headers.insert("X-B3-Sampled".to_string(), "1".to_string());
+    headers.insert(
+        "traceparent".to_string(),
+        format!("00-{trace_id}-{span_id}-01"),
+    );
+    headers.insert(
+        "b3".to_string(),
+        format!("{trace_id}-{span_id}-1-{parent_span_id}"),
+    );
+    let client_send_time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    headers.insert(
+        "baggage".to_string(),
+        format!(
+            "buddyId=,buddyName=,workbuddy.prompt_request_id={trace_id},workbuddy.client_send_time={client_send_time},codebuddy.session_id={conversation_id},workbuddy.client_platform=pc,codebuddy.conversation_request_id={conversation_request_id},x-agent-intent=craft"
+        ),
+    );
 }
 
 #[cfg(test)]
@@ -1711,17 +1785,18 @@ mod tests {
         assert_eq!(meta["createdAt"], json!(456789));
     }
 
-    /// CN chat 头对齐本机 WorkBuddy 5.14.2 桌面客户端集合。
+    /// CN chat 头对齐官方 CLI 抓包（2027-01-02：WorkBuddy 5.14.3 / CLI 2.191.1 / OpenAI SDK 7.39.0）。
     ///
-    /// 钉住四件事：① 键集合与官方 5.14.2 网关头一致；② 不再出现 agent-cli 身份头
-    /// （`X-Agent-Core` / `X-Agent-Runtime` / `X-Agent-Type`）；③ `X-IDE-Version` 与
-    /// `X-Client-Version` 跟随安装探测而非写死 5.13.2；④ 仍绝不携带 refresh token。
+    /// 钉住：① 键集合与官方 `/v2/chat/completions` 抓包一致（含 agent-cli 身份头、stainless、
+    /// auth、trace 头族；不含桌面 axios 的 `X-Requested-With` / `X-CodeBuddy-Request` /
+    /// `X-Product-Version`）；② 产品 / 隐私 / 身份取值正确（`WorkBuddy` / `false` / `bearer`）；
+    /// ③ `X-IDE-Version` 随安装探测；④ 仍绝不携带 refresh token。
     #[test]
-    fn build_chat_headers_cn_matches_client_set_and_never_carries_refresh_token() {
+    fn build_chat_headers_cn_aligns_official_cli_capture() {
         let acc = json!({
             "access_token": "AT",
             "refresh_token": "SECRET_REFRESH",
-            "uid": "u1",
+            "uid": "f615cea1-0ff2-437a-a681-ed98b945d197",
             "domain": "www.codebuddy.cn",
             "enterpriseId": "ent-1",
         });
@@ -1733,28 +1808,48 @@ mod tests {
             vec![
                 "Accept",
                 "Authorization",
+                "Content-Encoding",
                 "Content-Type",
+                "X-Agent-Core",
                 "X-Agent-Intent",
                 "X-Agent-Purpose",
+                "X-Agent-Runtime",
+                "X-Agent-Type",
+                "X-Auth-Method",
+                "X-B3-ParentSpanId",
+                "X-B3-Sampled",
+                "X-B3-SpanId",
+                "X-B3-TraceId",
                 "X-Client-Platform",
                 "X-Client-Product",
                 "X-Client-Version",
-                "X-CodeBuddy-Request",
                 "X-Conversation-ID",
                 "X-Conversation-Message-ID",
                 "X-Conversation-Request-ID",
                 "X-Domain",
                 "X-Enterprise-Id",
+                "X-Feature-Module",
                 "X-IDE-Name",
                 "X-IDE-Type",
                 "X-IDE-Version",
                 "X-Private-Data",
                 "X-Product",
-                "X-Product-Version",
                 "X-Request-ID",
-                "X-Requested-With",
+                "X-Root-Request-ID",
+                "X-Stainless-Arch",
+                "X-Stainless-Lang",
+                "X-Stainless-Os",
+                "X-Stainless-Package-Version",
+                "X-Stainless-Retry-Count",
+                "X-Stainless-Runtime",
+                "X-Stainless-Runtime-Version",
                 "X-Tenant-Id",
+                "X-Trace-ID",
                 "X-User-Id",
+                "X-Userinfo",
+                "b3",
+                "baggage",
+                "traceparent",
             ]
         );
         assert_eq!(
@@ -1766,10 +1861,26 @@ mod tests {
             Some("application/json")
         );
         assert_eq!(
+            headers.get("Content-Encoding").map(String::as_str),
+            Some("gzip")
+        );
+        assert_eq!(
             headers.get("Authorization").map(String::as_str),
             Some("Bearer AT")
         );
-        assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
+        assert_eq!(
+            headers.get("X-User-Id").map(String::as_str),
+            Some("f615cea1-0ff2-437a-a681-ed98b945d197")
+        );
+        // 官方抓包解出来是 {"uin":"<uid>","token_source":"bearer"}（键序固定，逐字节一致）。
+        assert_eq!(
+            headers.get("X-Auth-Method").map(String::as_str),
+            Some("bearer")
+        );
+        assert_eq!(
+            headers.get("X-Userinfo").map(String::as_str),
+            Some("eyJ1aW4iOiJmNjE1Y2VhMS0wZmYyLTQzN2EtYTY4MS1lZDk4Yjk0NWQxOTciLCJ0b2tlbl9zb3VyY2UiOiJiZWFyZXIifQ==")
+        );
         assert_eq!(
             headers.get("X-Domain").map(String::as_str),
             Some("www.workbuddy.cn")
@@ -1783,26 +1894,26 @@ mod tests {
             headers.get("X-Agent-Intent").map(String::as_str),
             Some("craft")
         );
-        assert_eq!(
-            headers.get("X-CodeBuddy-Request").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            headers.get("X-Requested-With").map(String::as_str),
-            Some("XMLHttpRequest")
-        );
-        assert_eq!(
-            headers.get("X-Private-Data").map(String::as_str),
-            Some("true")
-        );
-        assert_eq!(
-            headers.get("X-IDE-Name").map(String::as_str),
-            Some("WorkBuddy")
-        );
-        assert_eq!(
-            headers.get("X-IDE-Type").map(String::as_str),
-            Some("WorkBuddy")
-        );
+        for (name, value) in [
+            ("X-Agent-Core", "agent-cli"),
+            ("X-Agent-Runtime", "local-agent"),
+            ("X-Agent-Type", "main"),
+            ("X-Feature-Module", "task_local"),
+            ("X-Client-Product", "WorkBuddy"),
+            ("X-Private-Data", "false"),
+            ("X-IDE-Name", "WorkBuddy"),
+            ("X-IDE-Type", "WorkBuddy"),
+        ] {
+            assert_eq!(
+                headers.get(name).map(String::as_str),
+                Some(value),
+                "官方 CLI 抓包头 {name} 取值必须为 {value}"
+            );
+        }
+        // 官方 chat 不发桌面 axios 的三件套（多发本身就是指纹差异）。
+        for extra in ["X-Requested-With", "X-CodeBuddy-Request", "X-Product-Version"] {
+            assert!(!headers.contains_key(extra), "官方 chat 不发 {extra}");
+        }
         let expected_version = crate::modules::identity::resolve_chat_identity(Region::Cn)
             .client_version;
         assert_eq!(
@@ -1813,19 +1924,54 @@ mod tests {
             headers.get("X-Client-Version").map(String::as_str),
             Some(expected_version.as_str())
         );
+        // 追踪头族形态：trace 32 hex、span / parent 16 hex、traceparent / b3 与之自洽。
+        let trace = headers.get("X-Trace-ID").map(String::as_str).unwrap();
+        let span = headers.get("X-B3-SpanId").map(String::as_str).unwrap();
+        let parent = headers.get("X-B3-ParentSpanId").map(String::as_str).unwrap();
+        assert!(valid_hex(trace, 32), "trace 必须 32 hex: {trace}");
+        assert!(valid_hex(span, 16), "span 必须 16 hex: {span}");
+        assert!(valid_hex(parent, 16), "parent span 必须 16 hex: {parent}");
+        assert_eq!(headers.get("X-B3-TraceId").map(String::as_str), Some(trace));
         assert_eq!(
-            headers.get("X-Client-Product").map(String::as_str),
-            Some("workbuddy-desktop")
+            headers.get("traceparent").map(String::as_str),
+            Some(format!("00-{trace}-{span}-01").as_str())
         );
-        for retired in ["X-Agent-Core", "X-Agent-Runtime", "X-Agent-Type"] {
-            assert!(
-                !headers.contains_key(retired),
-                "CN 不得再发 agent-cli 身份头 {retired}"
-            );
-        }
+        assert_eq!(
+            headers.get("b3").map(String::as_str),
+            Some(format!("{trace}-{span}-1-{parent}").as_str())
+        );
+        let baggage = headers.get("baggage").map(String::as_str).unwrap();
+        assert!(baggage.contains(&format!("workbuddy.prompt_request_id={trace}")));
+        assert!(baggage.contains("workbuddy.client_send_time="));
+        assert!(baggage.contains("x-agent-intent=craft"));
+        // ID 形态：会话 id = UUIDv4 带连字符；请求 / 轮 id = UUIDv7 形态 32 hex 无连字符。
+        let conv_id = headers.get("X-Conversation-ID").map(String::as_str).unwrap();
+        assert_eq!(conv_id.len(), 36);
+        assert_eq!(conv_id.chars().filter(|c| *c == '-').count(), 4);
+        let msg_id = headers.get("X-Request-ID").map(String::as_str).unwrap();
+        assert!(valid_hex(msg_id, 32));
+        assert_eq!(msg_id.chars().nth(12), Some('7'), "单次请求 id 为 UUIDv7 形态");
+        assert_eq!(
+            headers.get("X-Conversation-Message-ID").map(String::as_str),
+            Some(msg_id)
+        );
+        let turn_id = headers
+            .get("X-Conversation-Request-ID")
+            .map(String::as_str)
+            .unwrap();
+        assert!(valid_hex(turn_id, 32));
+        assert_eq!(turn_id.chars().nth(12), Some('7'));
+        assert_eq!(
+            headers.get("X-Root-Request-ID").map(String::as_str),
+            Some(turn_id)
+        );
         // 安全红线：chat 头绝不携带 refresh token。
         assert!(!headers.contains_key("X-Refresh-Token"));
         assert!(!headers.values().any(|v| v == "SECRET_REFRESH"));
+    }
+
+    fn valid_hex(text: &str, length: usize) -> bool {
+        text.len() == length && text.bytes().all(|b| b.is_ascii_hexdigit())
     }
 
     /// CN 缺 `uid` / `domain` / 企业字段时：不发 `X-No-*` / 企业 / 部门缺省头，也不写空 `X-User-Id`。
@@ -1842,9 +1988,8 @@ mod tests {
             "Accept-Language",
             "Origin",
             "Referer",
-            "X-Agent-Core",
-            "X-Agent-Runtime",
-            "X-Agent-Type",
+            "X-Userinfo",
+            "X-Auth-Method",
         ] {
             assert!(
                 !headers.contains_key(removed),
@@ -1870,7 +2015,13 @@ mod tests {
         let headers = build_chat_headers(Region::Global, &acc);
         assert_eq!(headers.get("X-User-Id").map(String::as_str), Some("u1"));
         assert_eq!(headers.get("X-Domain").map(String::as_str), Some("www.workbuddy.ai"));
-        assert_eq!(headers.get("X-Client-Product").map(String::as_str), Some("workbuddy-desktop"));
+        assert_eq!(headers.get("X-Client-Product").map(String::as_str), Some("WorkBuddy"));
+        assert_eq!(headers.get("X-Private-Data").map(String::as_str), Some("false"));
+        assert_eq!(headers.get("X-Agent-Core").map(String::as_str), Some("agent-cli"));
+        assert_eq!(headers.get("X-Agent-Runtime").map(String::as_str), Some("local-agent"));
+        assert_eq!(headers.get("X-Agent-Type").map(String::as_str), Some("main"));
+        assert_eq!(headers.get("X-Feature-Module").map(String::as_str), Some("task_local"));
+        assert_eq!(headers.get("Content-Encoding").map(String::as_str), Some("gzip"));
         assert_eq!(headers.get("X-Agent-Intent").map(String::as_str), Some("craft"));
         assert_eq!(headers.get("X-IDE-Name").map(String::as_str), Some("WorkBuddy"));
         assert_eq!(headers.get("X-IDE-Version").map(String::as_str), headers.get("X-Client-Version").map(String::as_str));

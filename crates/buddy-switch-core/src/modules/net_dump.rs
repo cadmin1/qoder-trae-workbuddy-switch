@@ -48,8 +48,25 @@ pub const KEEP_DAYS: i64 = 3;
 /// 超出部分在 JSONL 里显式标注 `truncated: true`。
 pub const BODY_CAP_BYTES: usize = 2 * 1024 * 1024;
 
-/// 开关：进程内存态，缺省关闭。
+/// 开关：进程内存态，缺省关闭（另见环境变量逃生口 [`ENV_NET_DUMP`]）。
 static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// 环境变量逃生口：`BUDDY_SWITCH_NET_DUMP=1`（或 `true`/`on`）等效开启诊断转储。
+///
+/// 为什么需要它：转储开关此前只能经桌面端 IPC 命令切换（界面无入口），排查时「设个
+/// 环境变量再启动应用」最顺手；它与内存开关同属**非持久化**的临时动作（不写配置文件），
+/// 仍满足「默认关闭」约定。
+pub const ENV_NET_DUMP: &str = "BUDDY_SWITCH_NET_DUMP";
+
+fn env_enabled() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        matches!(
+            std::env::var(ENV_NET_DUMP).ok().as_deref(),
+            Some("1") | Some("true") | Some("TRUE") | Some("on") | Some("ON")
+        )
+    })
+}
 
 /// 文件名内的当日序号（开启时归零，避免序号跨天 / 跨开关周期漂移）。
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -69,9 +86,9 @@ pub fn day_dir(date: &NaiveDate) -> PathBuf {
     dump_root().join(date.format("%Y-%m-%d").to_string())
 }
 
-/// 当前是否开启。
+/// 当前是否开启（内存开关 或 `BUDDY_SWITCH_NET_DUMP=1`）。
 pub fn is_enabled() -> bool {
-    ENABLED.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Relaxed) || env_enabled()
 }
 
 /// 切换开关。开启时顺手跑一次保留裁剪、把序号归零；关闭不删已有转储。

@@ -477,14 +477,70 @@ pub fn conversation_headers(
                 message_id.to_string()
             }
         });
-    headers.insert("X-B3-TraceId".to_string(), b3_trace);
-    headers.insert(
-        "X-B3-SpanId".to_string(),
-        message_id.chars().take(16).collect(),
-    );
+    headers.insert("X-B3-TraceId".to_string(), b3_trace.clone());
+
+    // ===== 2027-01-02 官方 CLI 抓包对齐（`/v2/chat/completions`） =====
+    // - `x-b3-spanid`：每次请求独立随机 16 hex（不是 id 前 16 位——官方 x-request-id 是
+    //   UUIDv7，前 16 位是时间戳，直接截断会露出机器痕迹）；这里用 sha256 派生（可复现可测）。
+    // - `x-b3-parentspanid`：一轮内稳定（由 trace 派生），与官方「同轮多次请求 parent 相同」一致。
+    // - `traceparent` = `00-<trace32>-<span>-01`（W3C）；
+    // - `b3` = `<trace32>-<span>-1-<parent>`（zipkin 单行格式，官方抓包同款）；
+    // - `baggage`：官方 W3C baggage 业务键（prompt_request_id / client_send_time /
+    //   session_id / client_platform / conversation_request_id / x-agent-intent）。
+    let span_id = span_id_for(message_id);
+    // traceparent 的 trace 段必须是 32 位 hex：b3_trace 不满足时新造合法 trace。
+    let trace32 = if valid_trace_id(&b3_trace) && b3_trace.len() == 32 {
+        b3_trace.clone()
+    } else {
+        new_hex_id()
+    };
+    let parent_span_id = parent_span_id_for(&trace32);
+    headers.insert("X-B3-SpanId".to_string(), span_id.clone());
+    headers.insert("X-B3-ParentSpanId".to_string(), parent_span_id.clone());
     headers.insert("X-B3-Sampled".to_string(), "1".to_string());
+    headers.insert(
+        "traceparent".to_string(),
+        format!("00-{trace32}-{span_id}-01"),
+    );
+    headers.insert(
+        "b3".to_string(),
+        format!("{trace32}-{span_id}-1-{parent_span_id}"),
+    );
+    let client_send_time = crate::timeutil::now_ms();
+    headers.insert(
+        "baggage".to_string(),
+        format!(
+            "buddyId=,buddyName=,workbuddy.prompt_request_id={trace32},workbuddy.client_send_time={client_send_time},codebuddy.session_id={},workbuddy.client_platform=pc,codebuddy.conversation_request_id={},x-agent-intent=craft",
+            context.conversation_id, context.conversation_request_id
+        ),
+    );
 
     headers
+}
+
+/// 由单次请求 id 派生 16 位十六进制 span id（`X-B3-SpanId` / `traceparent` / `b3` 共用）。
+/// 取 `sha256("b3-span|" + message_id)` 前 8 字节：随机外观且同 message_id 可复现。
+fn span_id_for(message_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"b3-span|");
+    hasher.update(message_id.as_bytes());
+    hex_prefix_8(&hasher.finalize())
+}
+
+/// 由 trace 派生 16 位十六进制 parent span id：同一轮内稳定（官方同轮多次请求 parent 相同）。
+fn parent_span_id_for(trace: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"b3-parent-span|");
+    hasher.update(trace.as_bytes());
+    hex_prefix_8(&hasher.finalize())
+}
+
+fn hex_prefix_8(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take(8)
+        .map(|byte| format!("{:02x}", byte))
+        .collect()
 }
 
 #[cfg(test)]
@@ -828,8 +884,37 @@ mod tests {
             headers["X-B3-TraceId"], context.conversation_request_id,
             "会话键派生的 32 位 hex 本身即合法 trace id"
         );
-        assert_eq!(headers["X-B3-SpanId"], "msg-1");
+        assert_eq!(headers["X-B3-SpanId"], span_id_for("msg-1"));
+        assert_eq!(headers["X-B3-SpanId"].len(), 16);
+        assert!(headers["X-B3-SpanId"].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(headers["X-B3-ParentSpanId"].len(), 16);
         assert_eq!(headers["X-B3-Sampled"], "1");
+        // trace-1 不是合法 32 位 hex → traceparent / b3 的 trace 段改新造 32 hex（仍自洽）。
+        let tp = &headers["traceparent"];
+        let tp_parts: Vec<&str> = tp.split('-').collect();
+        assert_eq!(tp_parts.len(), 4);
+        assert_eq!(tp_parts[0], "00");
+        assert_eq!(tp_parts[1].len(), 32);
+        assert!(tp_parts[1].bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(tp_parts[2], headers["X-B3-SpanId"]);
+        assert_eq!(tp_parts[3], "01");
+        assert_eq!(
+            headers["b3"],
+            format!(
+                "{}-{}-1-{}",
+                tp_parts[1], headers["X-B3-SpanId"], headers["X-B3-ParentSpanId"]
+            )
+        );
+        let baggage = &headers["baggage"];
+        assert!(baggage.contains(&format!("workbuddy.prompt_request_id={}", tp_parts[1])));
+        assert!(baggage.contains(&format!("codebuddy.session_id={}", "conv-1")));
+        assert!(baggage.contains(&format!(
+            "codebuddy.conversation_request_id={}",
+            context.conversation_request_id
+        )));
+        assert!(baggage.contains("workbuddy.client_send_time="));
+        assert!(baggage.contains("workbuddy.client_platform=pc"));
+        assert!(baggage.contains("x-agent-intent=craft"));
     }
 
     #[test]
@@ -894,13 +979,62 @@ mod tests {
         assert_eq!(headers["X-Trace-ID"], context.conversation_request_id);
     }
 
+    /// span id 不再截断 message_id（官方是随机 16 hex，截断 UUIDv7 会露出时间戳前缀），
+    /// 而是 sha256 派生的 16 hex：同 message 可复现、不同 message 不同。
     #[test]
-    fn span_id_is_truncated_to_16_chars() {
-        let headers = conversation_headers(
-            &ConversationContext::new(None, None, None, None, None),
-            "0123456789abcdef0123456789abcdef",
+    fn span_id_is_derived_16_hex_and_message_scoped() {
+        let context = ConversationContext::new(None, None, None, None, None);
+        let headers = conversation_headers(&context, "0123456789abcdef0123456789abcdef");
+        let span = &headers["X-B3-SpanId"];
+        assert_eq!(span.len(), 16);
+        assert!(span.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_ne!(span, "0123456789abcdef", "不得直接截断 message_id");
+        assert_eq!(
+            span,
+            &conversation_headers(&context, "0123456789abcdef0123456789abcdef")["X-B3-SpanId"],
+            "同 message id 必须可复现"
         );
-        assert_eq!(headers["X-B3-SpanId"], "0123456789abcdef");
+        assert_ne!(
+            span,
+            &conversation_headers(&context, "fedcba9876543210fedcba9876543210")["X-B3-SpanId"],
+            "不同 message id 的 span 必须不同"
+        );
+    }
+
+    /// 合法 32 位 trace 时：traceparent / b3 / X-B3-TraceId 共用同一个 trace；
+    /// 同一轮内 parent span 稳定、span 每次独立；baggage 带 prompt_request_id。
+    #[test]
+    fn trace_family_matches_official_cli_capture_shape() {
+        let trace = "0123456789abcdef0123456789abcdef";
+        let context = ConversationContext::new(
+            Some("85ebee70-6589-41dc-9eb8-ca0c98b1352a".to_string()),
+            Some("0123456789abcde70123456789abcdef"),
+            None,
+            None,
+            Some(trace.to_string()),
+        );
+        let first = conversation_headers(&context, "msg-a");
+        let second = conversation_headers(&context, "msg-b");
+        for headers in [&first, &second] {
+            assert_eq!(headers["X-B3-TraceId"], trace);
+            assert_eq!(
+                headers["traceparent"],
+                format!("00-{}-{}-01", trace, headers["X-B3-SpanId"])
+            );
+            assert_eq!(
+                headers["b3"],
+                format!(
+                    "{}-{}-1-{}",
+                    trace, headers["X-B3-SpanId"], headers["X-B3-ParentSpanId"]
+                )
+            );
+            assert!(headers["baggage"].contains(&format!("workbuddy.prompt_request_id={trace}")));
+        }
+        assert_ne!(first["X-B3-SpanId"], second["X-B3-SpanId"], "span 每次独立");
+        assert_eq!(
+            first["X-B3-ParentSpanId"], second["X-B3-ParentSpanId"],
+            "同轮内 parent span 稳定"
+        );
     }
 
     #[test]

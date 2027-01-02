@@ -103,3 +103,9 @@ _*.cjs
 
 # 本仓内的 git worktree 目录（每个 worktree 是独立 checkout，不应入库）
 .worktrees/
+
+# 抓包排查产物（含对话正文 / 请求头指纹 / 活凭据）与 MITM 本地证书私钥：都只留在本机，绝不入库。
+# 证书由 proxy.mjs / capture-session.mjs 首次运行时按机器现生成。
+.proxy-captures/
+scripts/request-diff-proxy/certs/
+net_dumps/
