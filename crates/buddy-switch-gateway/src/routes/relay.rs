@@ -1495,6 +1495,17 @@ async fn relay_once(
                 break;
             }
         };
+        // ★ 冷启动错峰（风控，2027-01-02）：本进程内该账号第一次出站请求前加
+        //   100~1500ms 随机延迟，把「一个突发同时点亮所有账号」的机器特征打散。
+        //   只收首次 —— 后续请求零开销；延迟发生在风控准入之后、发送之前，
+        //   不占用任何池锁。
+        {
+            let delay_ms = state.cold_start_delay_ms(&uid);
+            if delay_ms > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                now_ms = timeutil::now_ms();
+            }
+        }
         // 选号原因（供 `RelayOutcome::Ok` 带出入口写日志）。诊断关闭时保持 `None`，
         // 不给每条日志加字段 —— 与「关闭时不产生额外字段」的既有纪律一致。
         let mut selected_reason: Option<String> = None;

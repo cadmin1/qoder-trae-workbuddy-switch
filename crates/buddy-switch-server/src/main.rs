@@ -397,6 +397,11 @@ fn spawn_background_task(spec: TaskSpec) {
                 }
             });
         }
+        // ★ 无客户端后台行为流（会话活性心跳，2027-01-02，风控修复）：
+        //   每账号每天 2~4 次 auth/state 心跳，按 uid+日期哈希错峰（见 core 模块文档）。
+        TaskKind::BehaviorFlow => {
+            tokio::spawn(buddy_switch_core::modules::behavior_flow::pulse_loop());
+        }
         // 六类积分任务各自独立排程。
         TaskKind::Scheduled(task) => spawn_scheduled_task(task),
     }
@@ -903,6 +908,16 @@ mod tests {
             "后台任务表必须登记 (Workbuddy, ClientUsageRecord)（客户端用量今日快照）；缺了它 \
              record_client_today 只剩账号页一个调用点，卡片 client 列长时间不刷新。\
              当前表：{TASKS:?}"
+        );
+    }
+
+    /// 无客户端后台行为流（2027-01-02，风控修复）：必须登记 —— 否则服务端不会
+    /// spawn behavior_flow::pulse_loop，OAuth 账号的会话没有 auth/state 心跳。
+    #[test]
+    fn background_task_registry_includes_behavior_flow() {
+        assert!(
+            has_task(Product::Workbuddy, TaskKind::BehaviorFlow),
+            "后台任务表必须登记 (Workbuddy, BehaviorFlow)（无客户端后台行为流）"
         );
     }
 

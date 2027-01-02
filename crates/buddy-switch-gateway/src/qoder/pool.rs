@@ -384,6 +384,7 @@ pub fn qoder_pick_policy() -> PickPolicy {
         idle_weight_max: 0.0,
         // 防惊群间隔：默认 0（关），可用环境变量开（软约束，见 `parse_min_pick_gap`）。
         min_pick_gap_ms: min_pick_gap_ms(),
+        pick_gap_jitter_ms: 0,
         model_cost_ttl_ms: 0,
         max_in_flight: 0,
         max_in_flight_global: 0,

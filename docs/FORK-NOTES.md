@@ -71,6 +71,17 @@
 - **网关 401 先刷新再判死**：`AuthRejected`（含「Session has been revoked」）与 `SessionDead` 一样先尝试刷新凭证一次（内部先做本机持有者回捕）——「本机客户端刚轮换了令牌族」的场景可自动救回，不再直接把账号标成需重新登录；真被吊销的会话族仍会如实进入 `needs_relogin`。
 - 说明：模型级冷却到期后由「半开 + 单探针」验证恢复是**设计行为**（防止整批请求同时撞同一堵墙）；全池都不可用时挑「最早解冻」的号强试一次也是兜底设计。本次修复消除的是「模型繁忙被误判成账号级限流」这个把好号整号冷却的根因。
 
+### 11. 风控面补齐（2027-01-02，v8）
+
+经账号对比（稳定号 = 官方客户端导入且有客户端在跑 / 常吊销号 = 应用内 OAuth 新增、无客户端），定位到四个可修复的风控点并落地：
+
+- **防惊群间隔放大并加抖动**：`min_pick_gap_ms` 100ms → 2000ms；新增 `pick_gap_jitter_ms`（默认 2000）——每账号的间隔 = 2000 + hash(uid, used_seq) % 2001，「精确每 N 秒轮转」的固定节律被打散。
+- **保活族刷新时间抖动**：`keepalive` / `trae_jwt_refresh` / `qoder_keepalive` 默认抖动 0 → 60 分钟（显式配置仍生效，不设强制地板）；此前所有账号每天 22:00±5 分钟精确刷新，「每天同一分钟」是典型的机器特征。
+- **冷启动错峰**：本进程内每个账号首次出站请求前加 100~1500ms 随机延迟（`GatewayState::cold_start_delay_ms`），避免一个突发同时点亮所有账号。
+- **无客户端后台行为流**（`behavior_flow` 模块 + 后台任务 `TaskKind::BehaviorFlow`）：为**带 refresh_token 且无客户端登录**的 OAuth 账号补充低频 `GET auth/state` 心跳（每账号每天 2~4 次，按 uid+日期哈希分散在 09:00~22:59），请求头对齐官方客户端（客户端 UA / `X-Custom-Channel-Id: unknown` / 图灵 `X-Device-Token`）。不触碰会话内容、不耗额度、失败静默；暂停/需重新登录的账号跳过；从官方客户端导入的账号跳过（不伪造第二客户端）。
+- **请求日志页修复**（v7 bug）：日志在 store 里只在 `loadAll()` 时拉取，而 `RequestLog` 组件挂载时不读 —— 切页/重挂载时可能永远显示空。现在组件挂载即加载一次 + 30s 可见轮询 + `visibilitychange` 触发刷新。
+- 说明：Trae 的 v5 端点 / TTNet 签名头（`x-helios` 等）/ TLS JA3 指纹仍未覆盖，无法在网关侧伪造；会话内容模式（单轮 vs 多轮对话）取决于调用方客户端。
+
 ## 构建与产物
 
 - 编译踩坑记录（Windows / MSVC / vendored OpenSSL / GitHub Actions / 测试隔离等）见 [docs/FORK-BUILD-NOTES.md](FORK-BUILD-NOTES.md)。

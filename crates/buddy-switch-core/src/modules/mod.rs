@@ -99,6 +99,9 @@ pub mod rotate;
 // ⚠️ 与「网关请求日志」（JSON、面向统计）和「Trae 客户端日志」是三件不同的事，见模块头。
 pub mod linked_workbuddy;
 pub mod runtime_log;
+/// 无客户端后台行为流（会话活性心跳）：给没有官方客户端后台的 OAuth 账号补上
+/// 低频 auth/state 心跳，消除「只有 API 流量的纯机器会话」画像（风控，2027-01-02）。
+pub mod behavior_flow;
 pub mod schedule;
 pub mod scheduler;
 pub mod session;

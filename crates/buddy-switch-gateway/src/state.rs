@@ -428,6 +428,13 @@ pub struct GatewayState {
     /// 之所以在构造时算一次而不是每次读配置：axum 的 `DefaultBodyLimit` 是 **layer**，
     /// 只在 router 构建期生效，因此本项天然是**启动期配置**。
     pub body_limit_bytes: usize,
+    /// **冷启动错峰**：本进程内已经发过出站请求的账号 uid 集合。
+    ///
+    /// 风控（2027-01-02）：一个突发同时把池里所有账号「点亮」——同一毫秒内四个账号
+    /// 全部开始出站请求 —— 是可被上游关联识别的机器特征。首次使用某账号时
+    /// （[`Self::cold_start_delay_ms`] 返回非 0）在发送前加 0~1.5s 随机延迟打散；
+    /// 只收首次，后续请求零开销。
+    pub paced_uids: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl GatewayState {
@@ -529,7 +536,28 @@ impl GatewayState {
             prompt_error,
             last_error: Arc::new(RwLock::new(None)),
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
+            paced_uids: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
         }
+    }
+
+    /// 冷启动错峰（毫秒）：该账号在**本进程内第一次**出站时返回 100~1500ms 随机延迟，
+    /// 之后恒为 0。锁不可用（poisoned）时按「非首次」处理 —— 错峰是锦上添花，
+    /// 任何情况下都不该因为它挡住请求。
+    pub fn cold_start_delay_ms(&self, uid: &str) -> u64 {
+        if uid.is_empty() {
+            return 0;
+        }
+        let Ok(mut seen) = self.paced_uids.lock() else {
+            return 0;
+        };
+        if !seen.insert(uid.to_string()) {
+            return 0;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::from(d.subsec_nanos()))
+            .unwrap_or(0);
+        100 + nanos % 1400
     }
 
     /// 记下「最近一次请求失败」的可读原因（管理面 `last_error`）。

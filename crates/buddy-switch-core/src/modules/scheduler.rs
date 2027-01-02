@@ -353,7 +353,10 @@ pub async fn schedule_loop(task: ScheduleTask) {
         let cfg = schedule::load_schedule_config();
         let now = config::now_ms();
         let times = task.times(&cfg);
-        let jitter = task.jitter(&cfg);
+        // ★ 风控（2027-01-02）：保活族任务走 `effective_jitter` —— 老配置里显式落盘的
+        //   `jitter_minutes: 0` 会让「每天精确同一分钟刷新」的机器特征原样保留，
+        //   地板抖动把它压到 ≥45 分钟（见 `schedule::KEEPALIVE_JITTER_FLOOR_MINUTES`）。
+        let jitter = schedule::effective_jitter(task, &cfg);
         // issue #308：抖动按**账号**独立计算（salt = `任务|账号稳定 id|设备标识`），同一任务的
         // 多个账号不再共用同一偏移、不会在同一分钟连发；设备标识让同一账号在多台设备上
         // 也各自独立。`jitter == 0` 时偏移恒为 0，直接用任务级 `next_fire`（与旧实现

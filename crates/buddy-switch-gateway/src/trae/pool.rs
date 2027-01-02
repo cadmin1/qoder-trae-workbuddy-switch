@@ -1288,6 +1288,7 @@ fn trae_pick_policy() -> PickPolicy {
         idle_weight_max: 0.0,
         // 无 `last_used_ms` 记录 ⇒ 防惊群无判据，0 表示不启用。
         min_pick_gap_ms: 0,
+        pick_gap_jitter_ms: 0,
         // 无成本账本 ⇒ TTL 置 0，观测立即过期，分层恒为 Unknown。
         model_cost_ttl_ms: 0,
         // 无在途统计 ⇒ 0 表示不限。

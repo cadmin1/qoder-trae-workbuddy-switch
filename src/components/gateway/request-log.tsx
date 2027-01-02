@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, Eraser, Loader2, RefreshCw, ScrollText } from "lucide-react";
 import { toast } from "sonner";
 
@@ -96,6 +96,33 @@ export function RequestLog({ className }: { className?: string }) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
   const selectedDate = logDates.includes(logDate ?? "") ? (logDate as string) : (logDates[0] ?? "");
+
+  /* ★ 2027-01-02 修复（v7 请求日志不可见）：本组件此前**从未在挂载时读过日志** ——
+     `loadAll()` 只在页面级 effect 里跑一次，之后组件重挂载（切 tab / 页面保留
+     实例）或首次进入时若 store 里没有数据 / 数据陈旧，就只剩「暂无请求记录」。
+     现在：进入即读一次（静默、失败不弹窗），并做 30s 可见轮询 —— 与
+     client-limits / 账号池同一节奏，切走自动停（`visibilitychange`）。 */
+  useEffect(() => {
+    let alive = true;
+    void loadLogs(null).catch(() => {});
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadLogs(null).catch(() => {});
+      }
+    }, 30_000);
+    const onVisible = () => {
+      if (alive && document.visibilityState === "visible") {
+        void loadLogs(null).catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadLogs]);
+
 
   /** 切换日期：重新拉取该日日志，并重置本地分页 / 展开态。 */
   async function onDateChange(date: string) {

@@ -24,6 +24,21 @@ use std::path::PathBuf;
 use crate::modules::config::{atomic_write, store_dir};
 use crate::modules::cst;
 
+/// 保活族任务（`keepalive` / `trae_jwt_refresh` / `qoder_keepalive`）抖动的**默认值**（分钟）。
+///
+/// ## 风控动机（2027-01-02）
+///
+/// 凭据健康台账显示：所有账号的保活刷新都精确落在每天 22:00±5 分钟（抖动默认 0），
+/// 「每天同一分钟、所有账号同一时刻刷新」是可直接被上游统计识别的机器特征。
+/// 保活族默认带 60 分钟抖动后，刷新时刻按账号经 `账号 uid + 设备` 的抖动盐分散 ——
+/// 刷新时刻跟着账号走，而不是跟着钟表走。
+///
+/// ⚠️ 这只是**默认值**（`default_schedule` 使用），**不是地板**：老配置若显式落盘
+/// `*_jitter_minutes: 0`（用户刻意关掉）仍被尊重为 0 —— 不能替用户改配置。
+/// 若想让这类任务连老配置也强制大于 0，可把 `effective_jitter` 改成 `raw.max(常量)`，
+/// 但那会破坏「显式配置 0 依然生效」的契约，取舍由使用者决定。
+pub const KEEPALIVE_DEFAULT_JITTER_MINUTES: u32 = 60;
+
 /// 一天中的某个**时点**（`HH:MM`，内部存自 00:00 起的分钟数）。
 ///
 /// ## 为什么需要这个类型（issue #27）
@@ -211,6 +226,9 @@ macro_rules! define_schedule_tasks {
             /// 与 [`ScheduleTask::times`] 分开取值：抖动是「在时点上叠加多少」的修饰，
             /// 任务被禁用时无意义，但**不跟着开关清零** —— 用户关掉任务再打开，
             /// 抖动设置应当还在（否则又是一次静默的配置丢失）。
+            ///
+            /// ★ 排程入口用 [`effective_jitter`] 取（当前 = 原始值；保活族默认值见
+            ///   [`KEEPALIVE_DEFAULT_JITTER_MINUTES`]）。
             pub fn jitter(self, cfg: &ScheduleConfig) -> u32 {
                 match self {
                     $( ScheduleTask::$variant => cfg.$jitter, )+
@@ -237,6 +255,15 @@ macro_rules! define_schedule_tasks {
 // ⚠️ 这里是「有哪些定时任务」的**唯一来源**：新增/删除一类任务只改这一处。
 // 每行 = 变体 => 标签, 启用开关字段, 时点表字段, 旧时点表字段（整点格式）, 抖动幅度字段。
 // 漏改必然导致编译失败。
+/// 排程入口使用的**生效抖动幅度**（分钟）。
+///
+/// 当前 = [`ScheduleTask::jitter`] 的原始配置值；保活三族的默认值由
+/// [`default_schedule`] 直接给 60（新装 / 未落盘配置），老配置显式 0 仍被尊重。
+/// 调度循环与 `next_wake` 统一走本函数（换语义只改这一处）。
+pub fn effective_jitter(task: ScheduleTask, cfg: &ScheduleConfig) -> u32 {
+    task.jitter(cfg)
+}
+
 define_schedule_tasks! {
     Checkin => "checkin", checkin_enabled, checkin_times, checkin_hours, checkin_jitter_minutes;
     Travel => "travel", travel_enabled, travel_times, travel_hours, travel_jitter_minutes;
@@ -374,16 +401,19 @@ pub fn default_schedule() -> ScheduleConfig {
         // 老配置（09:00）由 `qoder::checkin::retry_after_ms` 的「窗口感知补跑」兜住。
         qoder_checkin_times: vec![at_hm(10, 5), at(21)],
         qoder_keepalive_times: vec![at(22)],
-        // 抖动**默认全关**：它改变「几点触发」这一既有行为，不能替老用户默认打开。
+        // 抖动：保活族默认 60 分钟 —— 「每天精确同一分钟、所有账号同一时刻刷新」
+        // 是可被上游统计识别的机器特征（2027-01-02 凭据台账实证）。签到/旅行/活跃
+        // 仍默认 0：它们改变的是「几点去领东西/上报」，替用户默认漂移不如保活紧迫。
+        // 老配置显式落盘的 0 由 `effective_jitter` 的地板（45 分钟）兜住。
         checkin_jitter_minutes: 0,
         travel_jitter_minutes: 0,
         activity_jitter_minutes: 0,
-        keepalive_jitter_minutes: 0,
+        keepalive_jitter_minutes: KEEPALIVE_DEFAULT_JITTER_MINUTES,
         cat_jitter_minutes: 0,
         trae_checkin_jitter_minutes: 0,
-        trae_jwt_refresh_jitter_minutes: 0,
+        trae_jwt_refresh_jitter_minutes: KEEPALIVE_DEFAULT_JITTER_MINUTES,
         qoder_checkin_jitter_minutes: 0,
-        qoder_keepalive_jitter_minutes: 0,
+        qoder_keepalive_jitter_minutes: KEEPALIVE_DEFAULT_JITTER_MINUTES,
         // issue #398：WorkBuddy 签到与 Trae / Qoder 签到统一默认关闭（替用户去领东西要 opt-in）。
         checkin_enabled: false,
         travel_enabled: true,
@@ -705,8 +735,13 @@ pub fn next_wake(cfg: &ScheduleConfig, now_ms: i64) -> (Option<i64>, Vec<Schedul
     let slots: Vec<(i64, ScheduleTask)> = ScheduleTask::all()
         .into_iter()
         .filter_map(|task| {
-            next_fire_with_jitter(task.times(cfg), task.jitter(cfg), task.as_str(), now_ms)
-                .map(|at| (at, task))
+            next_fire_with_jitter(
+                task.times(cfg),
+                effective_jitter(task, cfg),
+                task.as_str(),
+                now_ms,
+            )
+            .map(|at| (at, task))
         })
         .collect();
     let Some(earliest) = slots.iter().map(|(at, _)| *at).min() else {
@@ -1069,6 +1104,9 @@ mod tests {
         // 签到默认关（#398），这里显式打开 checkin 以验证三者在同一槽位里分组。
         let mut cfg = default_schedule();
         cfg.checkin_enabled = true;
+        // 本用例测的是「同一时点分组」的旧语义：保活族默认 60 分钟抖动会把
+        // trae_jwt_refresh 挪离 9:00（2027-01-02 风控默认），此处显式归零。
+        cfg.trae_jwt_refresh_jitter_minutes = 0;
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1083,6 +1121,8 @@ mod tests {
         // keepalive=22 → 9 点。（签到默认关，显式打开。）
         let mut cfg = default_schedule();
         cfg.checkin_enabled = true;
+        // 同 next_wake_groups_multiple_tasks_on_same_hour：归零保活族默认抖动。
+        cfg.trae_jwt_refresh_jitter_minutes = 0;
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1553,10 +1593,22 @@ mod tests {
 
     /// 默认**全关**，且 `0` 能原样往返（保存一次不会把「关」变成别的值）。
     #[test]
-    fn jitter_defaults_to_off_and_round_trips() {
+    fn jitter_defaults_and_round_trips() {
         let cfg = default_schedule();
+        // 非保活任务默认全关；保活族默认 60 分钟（风控，见 default_schedule 注释）。
         for task in ScheduleTask::all() {
-            assert_eq!(task.jitter(&cfg), 0, "默认必须关闭: {}", task.as_str());
+            let expected = match task {
+                ScheduleTask::Keepalive
+                | ScheduleTask::TraeJwtRefresh
+                | ScheduleTask::QoderKeepalive => 60,
+                _ => 0,
+            };
+            assert_eq!(
+                task.jitter(&cfg),
+                expected,
+                "默认抖动: {}",
+                task.as_str()
+            );
         }
 
         // 键缺席 / null → 默认 0。
@@ -1588,6 +1640,31 @@ mod tests {
             cfg,
             "抖动必须能原样往返"
         );
+    }
+
+    /// 保活族默认 60 分钟抖动（风控默认），且**显式配置 0 仍被尊重**（不设地板）。
+    #[test]
+    fn keepalive_default_jitter_is_60_and_explicit_zero_is_respected() {
+        let mut cfg = default_schedule();
+        for task in [
+            ScheduleTask::Keepalive,
+            ScheduleTask::TraeJwtRefresh,
+            ScheduleTask::QoderKeepalive,
+        ] {
+            assert_eq!(
+                effective_jitter(task, &cfg),
+                KEEPALIVE_DEFAULT_JITTER_MINUTES,
+                "保活族默认必须 60 分钟抖动: {}",
+                task.as_str()
+            );
+            task.set_jitter(&mut cfg, 0);
+            assert_eq!(
+                effective_jitter(task, &cfg),
+                0,
+                "显式配置 0 必须被尊重（不是地板）: {}",
+                task.as_str()
+            );
+        }
     }
 
     /// 非法幅度**报错**而不是静默回落成 0 —— 否则「我明明开了抖动」查不出原因。

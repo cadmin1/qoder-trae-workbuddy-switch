@@ -316,6 +316,11 @@ fn spawn_background_task(spec: TaskSpec) {
                 }
             });
         }
+        // ★ 无客户端后台行为流（会话活性心跳，2027-01-02，风控修复）：
+        //   每账号每天 2~4 次 auth/state 心跳，按 uid+日期哈希错峰（见 core 模块文档）。
+        TaskKind::BehaviorFlow => {
+            tauri::async_runtime::spawn(modules::behavior_flow::pulse_loop());
+        }
         // 六类定时任务各自独立排程：每类一个循环，按自己的小时表 sleep 到点。
         // 排程语义在 core::scheduler 里，桌面端与服务端共用，**不在此处另写一份**。
         TaskKind::Scheduled(task) => {
@@ -1070,6 +1075,13 @@ mod tests {
             has_task(Product::Workbuddy, TaskKind::ClientUsageRecord),
             "注册表缺少客户端用量今日快照 —— 缺了它 record_client_today 只剩账号页一个\
              调用点，账号卡片「今日 Token」的 client 列长时间不刷新"
+        );
+        // ★ 无客户端后台行为流（2027-01-02，风控修复）：不登记 ⇒ 桌面端不会 spawn
+        //   behavior_flow::pulse_loop ⇒ OAuth 账号的会话画像永远只有网关 API 流量。
+        assert!(
+            has_task(Product::Workbuddy, TaskKind::BehaviorFlow),
+            "注册表缺少无客户端后台行为流 —— 缺了它 OAuth 账号会话没有 auth/state 心跳，\
+             上游会话层风控下最易被吊销"
         );
     }
 

@@ -186,8 +186,20 @@ pub struct PoolConfig {
     /// 默认 `false`（有界随机，WorkBuddy 既有语义）。见
     /// [`crate::pool::PickPolicy::deterministic`]。
     pub deterministic: bool,
-    /// 防惊群间隔（毫秒，默认 100）。
+    /// 防惊群间隔（毫秒，默认 2000）。
+    ///
+    /// ★ 2027-01-02 起从 100ms 提到 2000ms：100ms 形同虚设 —— 实测一次吊销事件
+    ///   （2027-01-02 12:19）前，同一账号以 10~20s 间隔连发 57 个请求后整族会话被上游
+    ///   吊销。放大间隔后，「一个突发同时点亮所有账号」的机器特征被打散为跨账号轮转。
+    ///   短名单全部被剔除时仍有 LRU 兜底，不影响可用性（见 `pick::pick`）。
     pub min_pick_gap_ms: i64,
+    /// 防惊群间隔的**每账号抖动幅度**（毫秒，默认 2000；`<= 0` 归一为 0 = 关闭）。
+    ///
+    /// 生效间隔 = `min_pick_gap_ms + hash(uid, used_seq) % (本值 + 1)`：每个账号、
+    /// 每次被选中后的冷却窗口都不一样 —— 固定间隔本身也是一种机器特征
+    /// （「精确每 2s 轮转一个号」同样可被统计识别）。哈希是确定性的（uid + 选号序号），
+    /// 同一输入恒得同一窗口，测试可复现。
+    pub pick_gap_jitter_ms: i64,
     /// 成本账本有效期（毫秒，默认 6h）。
     pub model_cost_ttl_ms: i64,
     /// 会话失效连续次数阈值（默认 3）。
@@ -317,7 +329,8 @@ impl Default for PoolConfig {
             expiring_weight: 8.0,
             expiry_urgency_weight: 50.0,
             deterministic: false,
-            min_pick_gap_ms: 100,
+            min_pick_gap_ms: 2000,
+            pick_gap_jitter_ms: 2000,
             model_cost_ttl_ms: 6 * 60 * 60 * 1000,
             session_dead_threshold: 3,
             credits_refresh_interval_ms: 30 * 60 * 1000,
@@ -375,7 +388,10 @@ impl PoolConfig {
             self.expiring_weight = 8.0;
         }
         if self.min_pick_gap_ms < 0 {
-            self.min_pick_gap_ms = 100;
+            self.min_pick_gap_ms = 2000;
+        }
+        if self.pick_gap_jitter_ms < 0 {
+            self.pick_gap_jitter_ms = 0;
         }
         if self.model_cost_ttl_ms <= 0 {
             self.model_cost_ttl_ms = 6 * 60 * 60 * 1000;
@@ -1116,6 +1132,7 @@ impl Pool {
             idle_weight_per_hour: self.config.idle_weight_per_hour,
             idle_weight_max: self.config.idle_weight_max,
             min_pick_gap_ms: self.config.min_pick_gap_ms,
+            pick_gap_jitter_ms: self.config.pick_gap_jitter_ms,
             model_cost_ttl_ms: self.config.model_cost_ttl_ms,
             max_in_flight: self.config.max_in_flight,
             max_in_flight_global: self.config.max_in_flight_global,
@@ -2856,7 +2873,8 @@ mod tests {
         assert_eq!(config.soft_rate_ms, 600 * 1000);
         assert_eq!(config.soft_rate_max_ms, entry::DEFAULT_SOFT_RATE_MAX_MS);
         assert_eq!(config.expiring_weight, 8.0);
-        assert_eq!(config.min_pick_gap_ms, 100);
+        assert_eq!(config.min_pick_gap_ms, 2000, "负值归一新默认（防惊群放大）");
+        assert_eq!(config.pick_gap_jitter_ms, 2000);
         assert_eq!(config.model_cost_ttl_ms, 6 * 60 * 60 * 1000);
         assert_eq!(config.session_dead_threshold, 3);
     }

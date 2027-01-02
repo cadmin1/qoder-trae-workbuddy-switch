@@ -47,6 +47,10 @@ pub struct PickPolicy {
     pub idle_weight_max: f64,
     /// 防惊群间隔：此毫秒数内刚被选中的账号不进抽签池。
     pub min_pick_gap_ms: i64,
+    /// 防惊群间隔的**每账号抖动幅度**（毫秒）。生效间隔 =
+    /// `min_pick_gap_ms + hash(uid, used_seq) % (本值 + 1)`，见
+    /// [`candidate_gap_ms`] —— 固定间隔本身就是一种可被统计识别的机器特征。
+    pub pick_gap_jitter_ms: i64,
     /// 成本账本有效期。
     pub model_cost_ttl_ms: i64,
     /// 单账号在途上限（0 = 不限）。
@@ -181,6 +185,28 @@ struct Candidate {
     used_seq: u64,
     last_used_ms: i64,
     tier: u8,
+}
+
+/// 某个候选**本次**的防惊群生效间隔（毫秒）。
+///
+/// `min_pick_gap_ms` 基准 + 由 `hash(uid, used_seq)` 派生的 `[0, pick_gap_jitter_ms]`
+/// 偏移。哈希用 FNV-1a 混入选号序号 —— 确定性（同一输入恒同一窗口，测试可断言），
+/// 又让「每个号每次被选中后的静默窗口」各不相同。风控动机：均匀固定间隔与
+/// 「每天精确同一分钟刷新」一样，是可被上游统计识别的机器特征。
+fn candidate_gap_ms(policy: &PickPolicy, uid: &str, used_seq: u64) -> i64 {
+    let base = policy.min_pick_gap_ms.max(0);
+    let jitter = policy.pick_gap_jitter_ms.max(0);
+    if jitter == 0 {
+        return base;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in uid.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash ^= used_seq.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    base + (hash % (u64::try_from(jitter).unwrap_or(u64::MAX) + 1)) as i64
 }
 
 /// 计算四因子权重。
@@ -694,11 +720,15 @@ pub fn pick<E: PoolEntryLike>(
 
     // 防惊群：短名单内剔除「刚被选过」的账号。被挤出的号**不回填**——
     // 回填会让短名单失去「限流」作用。
+    //
+    // ★ 每个候选的间隔带**独立抖动**（`candidate_gap_ms`）：固定间隔
+    //   「精确每 N ms 轮转一个号」同样是可被上游统计识别的机器特征。
     let eligible: Vec<&Candidate> = shortlist
         .iter()
         .filter(|candidate| {
             candidate.last_used_ms <= 0
-                || now_ms.saturating_sub(candidate.last_used_ms) >= policy.min_pick_gap_ms
+                || now_ms.saturating_sub(candidate.last_used_ms)
+                    >= candidate_gap_ms(policy, &candidate.uid, candidate.used_seq)
         })
         .collect();
 
@@ -986,6 +1016,8 @@ mod tests {
             idle_weight_per_hour: 0.5,
             idle_weight_max: 5.0,
             min_pick_gap_ms: 100,
+            // 单测关掉抖动（生产默认 2000）：候选间隔需要逐毫秒可复现。
+            pick_gap_jitter_ms: 0,
             model_cost_ttl_ms: 6 * 60 * 60 * 1000,
             max_in_flight: 3,
             max_in_flight_global: 2,
@@ -1695,6 +1727,43 @@ mod tests {
             .expect("有候选");
             assert_ne!(chosen, next, "100ms 内不得重复选中同一账号");
         }
+    }
+
+    #[test]
+    fn candidate_gap_jitter_spreads_windows_deterministically() {
+        let mut policy = policy();
+        policy.min_pick_gap_ms = 2000;
+        policy.pick_gap_jitter_ms = 2000;
+        // 偏移必须落在 [base, base+jitter] 界内。
+        for uid in ["a", "b", "c", "long-uid"] {
+            for seq in 0..64u64 {
+                let gap = candidate_gap_ms(&policy, uid, seq);
+                assert!(
+                    (2000..=4000).contains(&gap),
+                    "uid={uid} seq={seq} gap={gap} 越界"
+                );
+            }
+        }
+        // 确定性：同一输入恒得同一窗口（测试与审计可复现）。
+        assert_eq!(
+            candidate_gap_ms(&policy, "a", 1),
+            candidate_gap_ms(&policy, "a", 1)
+        );
+        // 抖动真的在动：不同 (uid, seq) 至少出现 3 个不同窗口 —— 否则「抖动」只是摆设。
+        let distinct: HashSet<i64> = (0..64u64)
+            .flat_map(|seq| {
+                ["a", "b", "c"]
+                    .iter()
+                    .map(move |uid| candidate_gap_ms(&policy, uid, seq))
+            })
+            .collect();
+        assert!(
+            distinct.len() >= 3,
+            "抖动必须产生多个不同窗口: {distinct:?}"
+        );
+        // jitter=0 退化为固定间隔（旧行为兼容）。
+        policy.pick_gap_jitter_ms = 0;
+        assert_eq!(candidate_gap_ms(&policy, "a", 7), 2000);
     }
 
     #[test]

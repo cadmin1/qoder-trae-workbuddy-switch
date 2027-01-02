@@ -182,6 +182,18 @@ pub enum TaskKind {
     /// `force = false`：走 `token_daily::CLIENT_SCAN_TTL_MS` 闸门。本循环周期与闸门同值，
     /// 闸门挡掉的只是「刚被账号页扫过」的重复轮次，不挡新鲜度。
     ClientUsageRecord,
+    /// **无客户端后台行为流**（会话活性心跳，2027-01-02 新增，风控修复）。
+    ///
+    /// 周期调用 `behavior_flow::pulse_loop`：给**没有官方客户端后台**的 OAuth 账号
+    /// 补上低频 `auth/state` 心跳（每账号每天 2~4 次、按 uid+日期哈希错峰）。
+    ///
+    /// ## 为什么必须有它
+    ///
+    /// 凭据台账对比（2027-01-02）：从官方客户端导入、且有客户端在跑的账号会话稳定；
+    /// 应用内 OAuth 新增、本机无客户端登录的账号反复被吊销 —— 它的会话里**只有**
+    /// 网关 API 请求，没有任何「客户端活着」的日常行为（auth/state、心跳）。
+    /// 上游会话层风控下，纯机器画像最容易被吊销。
+    BehaviorFlow,
     /// 八类积分定时任务之一（按 `schedule_config` 的小时表，各自独立排程）。
     Scheduled(ScheduleTask),
 }
@@ -204,6 +216,7 @@ impl TaskKind {
             TaskKind::GatewayCatalogProbe => "gateway_catalog_probe".to_string(),
             TaskKind::GatewayUsageRecord => "gateway_usage_record".to_string(),
             TaskKind::ClientUsageRecord => "client_usage_record".to_string(),
+            TaskKind::BehaviorFlow => "behavior_flow".to_string(),
             TaskKind::Scheduled(task) => format!("scheduled:{}", task.as_str()),
         }
     }
@@ -304,6 +317,15 @@ pub const TASKS: &[TaskSpec] = &[
         product: Product::Workbuddy,
         kind: TaskKind::ClientUsageRecord,
         interval: CLIENT_USAGE_RECORD_INTERVAL,
+    },
+    // ★ 无客户端后台行为流（会话活性心跳，2027-01-02 新增，风控修复）。
+    //
+    // 不登记的后果：`behavior_flow::pulse_loop` 没有任何宿主去 spawn —— OAuth
+    // 账号的会话画像永远只有网关 API 流量，没有 auth/state 心跳。
+    TaskSpec {
+        product: Product::Workbuddy,
+        kind: TaskKind::BehaviorFlow,
+        interval: Duration::from_secs(300),
     },
     // ★ 网关逐日账本（Trae / Qoder，2026-10-28 新增）。
     //
@@ -432,6 +454,7 @@ mod tests {
             TaskKind::GatewayCatalogProbe => "TaskKind::GatewayCatalogProbe =>",
             TaskKind::GatewayUsageRecord => "TaskKind::GatewayUsageRecord =>",
             TaskKind::ClientUsageRecord => "TaskKind::ClientUsageRecord =>",
+            TaskKind::BehaviorFlow => "TaskKind::BehaviorFlow =>",
             TaskKind::Scheduled(_) => "TaskKind::Scheduled(",
         }
     }
